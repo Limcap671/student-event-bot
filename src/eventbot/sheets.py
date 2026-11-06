@@ -1,0 +1,70 @@
+from zoneinfo import ZoneInfo
+
+from google.oauth2.service_account import Credentials
+from googleapiclient.discovery import build
+from sqlalchemy import select
+
+from .db import Event, Registration, Revision, utc
+
+HEADERS = ["ID мероприятия", "Мероприятие", "Начало", "ID ответа формы", "ФИО", "Группа",
+           "Username", "Telegram ID", "Привязка", "Ответ", "Дата ответа", "Последняя отправка",
+           "Напоминаний отправлено", "Ошибка отправки"]
+
+
+class Sheets:
+    def __init__(self, settings):
+        self.settings = settings
+        self.client = None
+
+    def sync(self, factory, force=False) -> bool:
+        with factory() as session:
+            revision = session.get(Revision, 1)
+            version = revision.value
+            if version == revision.synced and not force:
+                return False
+            zone = ZoneInfo(self.settings.timezone)
+
+            def date(value):
+                return utc(value).astimezone(zone).isoformat() if value else ""
+
+            values = [HEADERS]
+            for row, event in session.execute(select(Registration, Event).join(Event).order_by(Registration.id)):
+                values.append([event.id, event.title, date(event.starts_at), row.source_id,
+                               row.name, row.group, "@" + row.username,
+                               str(row.telegram_id) if row.telegram_id else "",
+                               "Подключён" if row.telegram_id else "Не подключён", row.response or "Нет ответа",
+                               date(row.responded_at), date(row.last_sent_at), max(0, row.sends - 1),
+                               row.delivery_error or ""])
+        if self.client is None:
+            credentials = Credentials.from_service_account_file(
+                self.settings.google_credentials_file,
+                scopes=["https://www.googleapis.com/auth/spreadsheets"])
+            self.client = build("sheets", "v4", credentials=credentials, cache_discovery=False)
+        metadata = self.client.spreadsheets().get(
+            spreadsheetId=self.settings.google_spreadsheet_id,
+            fields="sheets(properties(sheetId,title,gridProperties))",
+        ).execute(num_retries=2)
+        properties = next((item["properties"] for item in metadata["sheets"]
+                           if item["properties"]["title"] == self.settings.google_sheet_name), None)
+        if properties is None:
+            raise ValueError("Создайте выделенный лист Google Таблицы с именем GOOGLE_SHEET_NAME")
+        grid = properties["gridProperties"]
+        if grid["rowCount"] < len(values) or grid["columnCount"] < len(HEADERS):
+            self.client.spreadsheets().batchUpdate(
+                spreadsheetId=self.settings.google_spreadsheet_id,
+                body={"requests": [{"updateSheetProperties": {
+                    "properties": {"sheetId": properties["sheetId"], "gridProperties": {
+                        "rowCount": max(len(values), grid["rowCount"]),
+                        "columnCount": max(len(HEADERS), grid["columnCount"])}},
+                    "fields": "gridProperties.rowCount,gridProperties.columnCount"}}]},
+            ).execute(num_retries=2)
+        # Dedicated, pre-created sheet owned by this bot. RAW prevents formula injection.
+        tab = self.settings.google_sheet_name.replace("'", "''")
+        self.client.spreadsheets().values().update(
+            spreadsheetId=self.settings.google_spreadsheet_id,
+            range=f"'{tab}'!A1:N{len(values)}", valueInputOption="RAW",
+            body={"values": values},
+        ).execute(num_retries=2)
+        with factory.begin() as session:
+            session.get(Revision, 1).synced = version
+        return True

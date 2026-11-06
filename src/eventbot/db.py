@@ -1,0 +1,76 @@
+from datetime import datetime, timezone
+
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint, create_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Event(Base):
+    __tablename__ = "events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(250))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    organizer: Mapped[str] = mapped_column(String(32))
+    days_before: Mapped[int] = mapped_column(default=3)
+    reminder_hours: Mapped[int] = mapped_column(default=24)
+    max_reminders: Mapped[int] = mapped_column(default=2)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+    telegram_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    username: Mapped[str | None] = mapped_column(String(32), unique=True)
+
+
+class Registration(Base):
+    __tablename__ = "registrations"
+    __table_args__ = (UniqueConstraint("event_id", "source_id"),
+                      UniqueConstraint("event_id", "telegram_id"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[int] = mapped_column(ForeignKey("events.id"), index=True)
+    source_id: Mapped[str] = mapped_column(String(100))
+    name: Mapped[str] = mapped_column(String(250))
+    group: Mapped[str] = mapped_column(String(100), default="")
+    username: Mapped[str] = mapped_column(String(32), index=True)
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    response: Mapped[str | None] = mapped_column(String(40))
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sends: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivery_error: Mapped[str | None] = mapped_column(String(100))
+    blocked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Revision(Base):
+    __tablename__ = "revision"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    value: Mapped[int] = mapped_column(default=0)
+    synced: Mapped[int] = mapped_column(default=-1)
+
+
+def dirty(session) -> None:
+    # Atomic increment prevents losing a change while a Sheets request is in flight.
+    session.query(Revision).filter_by(id=1).update({Revision.value: Revision.value + 1})
+
+
+def database(url: str):
+    engine = create_engine(url, pool_pre_ping=True)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    with factory.begin() as session:
+        if session.get(Revision, 1) is None:
+            session.add(Revision(id=1, value=0, synced=-1))
+    return factory
