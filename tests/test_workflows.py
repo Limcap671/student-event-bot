@@ -210,3 +210,91 @@ def test_non_admin_cannot_create_event(factory):
     asyncio.run(handler(message))
     with factory() as session:
         assert len(list(session.scalars(select(Event)))) == 1
+
+
+def test_vk_header_case_and_custom_name():
+    content = workbook_bytes([(*COLUMNS, "Ссылка на вк"), ["1", "student", "Иванов", "101", " https://vk.com/student "]])
+    assert parse_xlsx(content, COLUMNS)[0].vk_url == "https://vk.com/student"
+    original = workbook_bytes([(*COLUMNS, "Сылка на вк"), ["1", "student", "Иванов", "101", "https://vk.com/original"]])
+    assert parse_xlsx(original, COLUMNS)[0].vk_url == "https://vk.com/original"
+    custom = workbook_bytes([(*COLUMNS, "Контакт VK"), ["1", "student", "Иванов", "101", "https://vk.com/id1"]])
+    assert parse_xlsx(custom, COLUMNS, "Контакт VK")[0].vk_url == "https://vk.com/id1"
+
+
+def test_vk_missing_blank_duplicate_and_formula():
+    assert parse_xlsx(workbook_bytes([COLUMNS, ["1", "student", "Иванов", "101"]]), COLUMNS)[0].vk_url is None
+    assert parse_xlsx(workbook_bytes([(*COLUMNS, "Ссылка на VK"), ["1", "student", "Иванов", "101", None]]), COLUMNS)[0].vk_url == ""
+    with pytest.raises(ValueError, match="Повторяется"):
+        parse_xlsx(workbook_bytes([(*COLUMNS, "Ссылка на VK", "ссылка на вк"), ["1", "student", "Иванов", "101", "a", "b"]]), COLUMNS)
+    with pytest.raises(ValueError, match="формулы"):
+        parse_xlsx(workbook_bytes([(*COLUMNS, "Ссылка на VK"), ["1", "student", "Иванов", "101", '=HYPERLINK("url")']]), COLUMNS)
+    with pytest.raises(ValueError, match="2048"):
+        parse_xlsx(workbook_bytes([(*COLUMNS, "Ссылка на VK"), ["1", "student", "Иванов", "101", "a" * 2049]]), COLUMNS)
+
+
+def test_vk_reimport_preserves_response_binding_and_missing_column(factory):
+    import_rows(factory, 1, [Row("1", "student", "Студент", "101", "https://vk.com/old")])
+    connect(factory, 123, "student")
+    with factory.begin() as session:
+        registration = session.scalar(select(Registration))
+        registration.response, registration.responded_at = "Приду", now()
+        registration.sends = 2
+        answer_time = registration.responded_at
+    import_rows(factory, 1, [Row("1", "student", "Студент", "101", "https://vk.com/new")])
+    import_rows(factory, 1, [row()])  # Legacy file without a VK column.
+    with factory() as session:
+        registration = session.scalar(select(Registration))
+        assert registration.vk_url == "https://vk.com/new"
+        assert (registration.response, registration.telegram_id, registration.sends) == ("Приду", 123, 2)
+        assert registration.responded_at.replace(tzinfo=answer_time.tzinfo) == answer_time
+    import_rows(factory, 1, [Row("1", "student", "Студент", "101", "")])
+    with factory() as session:
+        assert session.scalar(select(Registration)).vk_url == ""
+
+
+def test_legacy_database_upgrade_preserves_rows_and_requests_sync(factory):
+    from sqlalchemy import inspect, text
+
+    import_rows(factory, 1, [row()])
+    with factory.begin() as session:
+        session.scalar(select(Registration)).response = "Приду"
+        revision = session.get(Revision, 1)
+        revision.synced = revision.value
+    engine = factory.kw["bind"]
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE registrations DROP COLUMN vk_url"))
+    url = str(engine.url)
+    engine.dispose()
+    upgraded = database(url)
+    with upgraded() as session:
+        registration = session.scalar(select(Registration))
+        assert registration.response == "Приду"
+        assert registration.vk_url is None
+        revision = session.get(Revision, 1)
+        assert revision.value == revision.synced + 1
+        version = revision.value
+    restarted = database(url)
+    with restarted() as session:
+        assert session.get(Revision, 1).value == version
+        assert "vk_url" in {c["name"] for c in inspect(session.bind).get_columns("registrations")}
+
+
+def test_vk_export_appends_column_without_shifting_existing_fields(factory):
+    from eventbot.sheets import HEADERS
+
+    import_rows(factory, 1, [Row("1", "student", "Студент", "101", "https://vk.com/student")])
+    sheets = Sheets(SimpleNamespace(timezone="Europe/Moscow", google_sheet_name="Bot", google_spreadsheet_id="fake"))
+    sheets.client = Mock()
+    api = sheets.client.spreadsheets.return_value
+    api.get.return_value.execute.return_value = {"sheets": [{"properties": {
+        "sheetId": 0, "title": "Bot", "gridProperties": {"rowCount": 1000, "columnCount": 14}}}]}
+    sheets.sync(factory)
+    call = api.values.return_value.update.call_args.kwargs
+    assert call["range"] == "'Bot'!A1:O2"
+    assert call["valueInputOption"] == "RAW"
+    values = call["body"]["values"]
+    assert values[0][-1] == "Ссылка на VK"
+    assert values[1][-1] == "https://vk.com/student"
+    assert values[1][9] == "Нет ответа"
+    assert all(len(r) == len(HEADERS) == 15 for r in values)
+    assert api.batchUpdate.call_args.kwargs["body"]["requests"][0]["updateSheetProperties"]["properties"]["gridProperties"]["columnCount"] == 15

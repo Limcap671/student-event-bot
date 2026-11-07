@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint, create_engine
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -43,6 +43,7 @@ class Registration(Base):
     source_id: Mapped[str] = mapped_column(String(100))
     name: Mapped[str] = mapped_column(String(250))
     group: Mapped[str] = mapped_column(String(100), default="")
+    vk_url: Mapped[str | None] = mapped_column(String(2048))
     username: Mapped[str] = mapped_column(String(32), index=True)
     telegram_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
     response: Mapped[str | None] = mapped_column(String(40))
@@ -68,7 +69,16 @@ def dirty(session) -> None:
 
 def database(url: str):
     engine = create_engine(url, pool_pre_ping=True)
-    Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        # Serialize the additive upgrade if deployments briefly overlap.
+        if connection.dialect.name == "postgresql":
+            connection.execute(text("SELECT pg_advisory_xact_lock(817260711)"))
+        Base.metadata.create_all(connection)
+        upgraded = "vk_url" not in {column["name"] for column in inspect(connection).get_columns("registrations")}
+        if upgraded:
+            connection.execute(text("ALTER TABLE registrations ADD COLUMN vk_url VARCHAR(2048)"))
+            # Persist the resync request in the same transaction as the upgrade.
+            connection.execute(text("UPDATE revision SET value = value + 1 WHERE id = 1"))
     factory = sessionmaker(engine, expire_on_commit=False)
     with factory.begin() as session:
         if session.get(Revision, 1) is None:

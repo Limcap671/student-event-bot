@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     import_username_column: str = "Telegram"
     import_name_column: str = "ФИО"
     import_group_column: str = "Группа"
+    import_vk_column: str = "Ссылка на VK"
 
     @property
     def admins(self) -> set[int]:

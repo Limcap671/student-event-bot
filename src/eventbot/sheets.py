@@ -8,7 +8,7 @@ from .db import Event, Registration, Revision, utc
 
 HEADERS = ["ID мероприятия", "Мероприятие", "Начало", "ID ответа формы", "ФИО", "Группа",
            "Username", "Telegram ID", "Привязка", "Ответ", "Дата ответа", "Последняя отправка",
-           "Напоминаний отправлено", "Ошибка отправки"]
+           "Напоминаний отправлено", "Ошибка отправки", "Ссылка на VK"]
 
 
 class Sheets:
@@ -34,7 +34,7 @@ class Sheets:
                                str(row.telegram_id) if row.telegram_id else "",
                                "Подключён" if row.telegram_id else "Не подключён", row.response or "Нет ответа",
                                date(row.responded_at), date(row.last_sent_at), max(0, row.sends - 1),
-                               row.delivery_error or ""])
+                               row.delivery_error or "", row.vk_url or ""])
         if self.client is None:
             credentials = Credentials.from_service_account_file(
                 self.settings.google_credentials_file,
@@ -62,7 +62,7 @@ class Sheets:
         tab = self.settings.google_sheet_name.replace("'", "''")
         self.client.spreadsheets().values().update(
             spreadsheetId=self.settings.google_spreadsheet_id,
-            range=f"'{tab}'!A1:N{len(values)}", valueInputOption="RAW",
+            range=f"'{tab}'!A1:O{len(values)}", valueInputOption="RAW",
             body={"values": values},
         ).execute(num_retries=2)
         with factory.begin() as session:

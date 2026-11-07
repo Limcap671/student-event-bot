@@ -143,7 +143,7 @@ def router(settings, factory, sheets, sheet_lock):
             await message.bot.download(doc, destination=stream)
             columns = (settings.import_id_column, settings.import_username_column,
                        settings.import_name_column, settings.import_group_column)
-            rows = await asyncio.to_thread(parse_xlsx, stream.getvalue(), columns)
+            rows = await asyncio.to_thread(parse_xlsx, stream.getvalue(), columns, settings.import_vk_column)
             added, updated, linked = import_rows(factory, event_id, rows)
             await message.answer(f"Импорт завершён. Добавлено: {added}; существующих обновлено: {updated}; привязано: {linked}.\nОтветы и история отправок сохранены. Google Таблица обновится автоматически.")
         except ValueError as error:

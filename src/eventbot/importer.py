@@ -25,9 +25,11 @@ class Row:
     username: str
     name: str
     group: str
+    # None means the column was absent; an empty cell explicitly clears its value.
+    vk_url: str | None = None
 
 
-def parse_xlsx(content: bytes, columns: tuple[str, str, str, str]) -> list[Row]:
+def parse_xlsx(content: bytes, columns: tuple[str, str, str, str], vk_column: str = "Ссылка на VK") -> list[Row]:
     if len(content) > MAX_BYTES:
         raise ValueError("Максимальный размер файла — 5 МБ")
     try:
@@ -47,6 +49,20 @@ def parse_xlsx(content: bytes, columns: tuple[str, str, str, str]) -> list[Row]:
             if headers.count(column) != 1:
                 raise ValueError(f"Нужен ровно один столбец «{column}»")
         indices = [headers.index(column) for column in columns]
+        def vk_header(value):
+            # Yandex Forms may use Cyrillic «вк» rather than Latin «VK».
+            value = value.strip().casefold()
+            # Keep compatibility with the user's existing form heading.
+            if value.startswith("сылка на "):
+                value = "с" + value
+            return re.sub(r"\bвк\b", "vk", value)
+
+        vk_matches = [index for index, header in enumerate(headers) if vk_header(header) == vk_header(vk_column)]
+        if len(vk_matches) > 1:
+            raise ValueError(f"Повторяется столбец «{vk_column}»")
+        vk_index = vk_matches[0] if vk_matches else None
+        if vk_index in indices:
+            raise ValueError("Столбец VK должен отличаться от основных полей")
         result, seen = [], set()
         for number, cells in enumerate(rows, 2):
             if number > 10001:
@@ -54,22 +70,26 @@ def parse_xlsx(content: bytes, columns: tuple[str, str, str, str]) -> list[Row]:
             if all(cell.value is None for cell in cells):
                 continue
             selected = [cells[index] if index < len(cells) else None for index in indices]
-            if any(cell is not None and cell.data_type == "f" for cell in selected):
+            vk_cell = cells[vk_index] if vk_index is not None and vk_index < len(cells) else None
+            if any(cell is not None and cell.data_type == "f" for cell in [*selected, vk_cell]):
                 raise ValueError(f"Строка {number}: формулы в полях регистрации запрещены")
             values = [str(cell.value).strip() if cell and cell.value is not None else "" for cell in selected]
             source, handle, name, group = values
+            vk_url = (str(vk_cell.value).strip() if vk_cell is not None and vk_cell.value is not None else "") if vk_index is not None else None
             try:
                 handle = username(handle)
                 if not source or not name:
                     raise ValueError("не заполнен ID ответа или ФИО")
                 if len(source) > 100 or len(name) > 250 or len(group) > 100:
                     raise ValueError("слишком длинное значение")
+                if vk_url is not None and len(vk_url) > 2048:
+                    raise ValueError("ссылка VK длиннее 2048 символов")
                 if source in seen:
                     raise ValueError("повторяется ID ответа")
             except ValueError as error:
                 raise ValueError(f"Строка {number}: {error}") from error
             seen.add(source)
-            result.append(Row(source, handle, name, group))
+            result.append(Row(source, handle, name, group, vk_url))
         if not result:
             raise ValueError("Нет регистраций")
         return result
@@ -112,6 +132,8 @@ def import_rows(factory, event_id: int, rows: list[Row]) -> tuple[int, int, int]
                     raise ValueError("Username уже привязанной регистрации изменён. Импорт отменён; проверьте файл.")
                 updated += 1
             row.username, row.name, row.group = data.username, data.name, data.group
+            if data.vk_url is not None:
+                row.vk_url = data.vk_url
         session.flush()
         linked = link_accounts(session)
         dirty(session)
