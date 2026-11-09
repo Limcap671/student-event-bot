@@ -16,6 +16,8 @@ from .db import Event, Registration, database, dirty, now, utc
 from .delivery import ANSWERS, worker
 from .importer import MAX_BYTES, connect, import_rows, parse_xlsx, username
 from .sheets import Sheets
+from .registration import transaction, status, act, expire, cancel, available, record
+from .reserve_delivery import buttons
 
 HELP = """Команды организатора:
 /event Название | 2026-12-20T18:00 | @организатор | 3 | 24 | 2
@@ -26,8 +28,35 @@ HELP = """Команды организатора:
 /disable ID — приостановить рассылку
 /status ID — статистика
 /sync — обновить Google Таблицу
+/capacity ID ЛИМИТ — установить вместимость (0 — без лимита)
+/open ID, /close ID — открыть / закрыть регистрацию
+/my — мои мероприятия
 Дата без часового пояса трактуется в настроенном TIMEZONE. Перед включением проверьте импорт.
 """
+
+STUDENT_HELP = """Что умеет бот:
+/my — покажет твои мероприятия и актуальный статус участия.
+
+В «Моих мероприятиях» можно:
+• подтвердить участие или отменить регистрацию;
+• встать в резерв, если основные места заняты, и посмотреть свою позицию;
+• зарегистрироваться снова после отмены, пока регистрация открыта.
+
+Если ты в резерве и место освободится, бот пришлёт предложение. На ответ будет 6 часов.
+Напоминания и предложения приходят с 09:00 до 22:00 по Москве.
+Если появятся вопросы, нажми «Есть вопрос» в сообщении с запросом участия — бот покажет контакт организатора.
+
+/start — повторно проверить регистрации после заполнения формы.
+/help — показать эту подсказку."""
+
+RESERVE_HELP = """Ты в резерве! Вот как он работает:
+• Когда освобождается место, бот отправляет приглашения по очереди — сначала тому, кто раньше вступил в резерв.
+• На ответ будет 6 часов с момента отправки приглашения. Точное время окончания будет указано в сообщении.
+• Нажми «Приду», чтобы перейти в основной список. Пока ты отвечаешь, место закреплено за тобой.
+• Если откажешься или не ответишь вовремя, место предложат следующему участнику. Твоя попытка участия завершится; при открытой регистрации можно будет зарегистрироваться снова.
+• Приглашения отправляются с 09:00 до 16:00 по Москве, чтобы все 6 часов на ответ прошли до 22:00. Вечером и ночью приглашение откладывается до утра.
+
+Актуальную позицию всегда можно посмотреть через /my. Там же можно выйти из резерва. При повторном вступлении ты попадёшь в конец очереди."""
 
 
 async def answer_long(message, text):
@@ -55,11 +84,12 @@ def router(settings, factory, sheets, sheet_lock):
             text += "\nПока нет подходящих регистраций. Проверь username в форме. После импорта организатором повторим поиск автоматически."
         if admin(message):
             text += "\n\n" + HELP
+        text += "\n\n" + STUDENT_HELP
         await answer_long(message, text)
 
     @result.message(Command("help"))
     async def help_command(message: Message):
-        await message.answer(HELP if admin(message) else "Нажми /start для поиска регистрации. Ответить можно кнопками в запросе участия.")
+        await message.answer(HELP if admin(message) else STUDENT_HELP)
 
     @result.message(Command("event"))
     async def create_event(message: Message):
@@ -114,6 +144,13 @@ def router(settings, factory, sheets, sheet_lock):
                     linked = session.scalar(select(func.count()).select_from(Registration).where(Registration.event_id == event_id, Registration.telegram_id.is_not(None)))
                     counts = session.execute(select(Registration.response, func.count()).where(Registration.event_id == event_id).group_by(Registration.response)).all()
                     text = f"{event.title}\nРегистраций: {total}\nПодключены: {linked}\n" + "\n".join(f"{answer or 'Нет ответа'}: {count}" for answer, count in counts)
+                    states = session.execute(select(Registration.status, func.count()).where(
+                        Registration.event_id == event_id).group_by(Registration.status)).all()
+                    text += f"\nЛимит: {event.capacity or 'без ограничений'}; регистрация: {'открыта' if event.registration_open else 'закрыта'}\n"
+                    names = {"main": "Основной список", "pending": "Приглашение в резерв", "waiting": "Резерв",
+                             "reserved": "Подготовка предложения", "offered": "Предложено место",
+                             "cancelled": "Отменены", "expired": "Предложения истекли"}
+                    text += "\n".join(f"{names.get(state, state)}: {count}" for state, count in states)
                 else:
                     if command == "/enable" and utc(event.starts_at) <= now():
                         await message.answer("Мероприятие уже началось; рассылку включить нельзя.")
@@ -167,12 +204,17 @@ def router(settings, factory, sheets, sheet_lock):
     @result.callback_query(F.data.startswith("r:"))
     async def response(callback: CallbackQuery):
         try:
-            _, number, code = callback.data.split(":")
+            parts = callback.data.split(":")
+            if len(parts) not in {3, 5}:
+                raise ValueError()
+            _, number, code = parts[:3]
+            generation, token = (int(parts[3]), int(parts[4])) if len(parts) == 5 else (1, 0)
             registration_id = int(number)
         except (ValueError, AttributeError):
             await callback.answer("Некорректная кнопка", show_alert=True)
             return
-        with factory.begin() as session:
+        markup = None
+        with transaction(factory) as session:
             row = session.get(Registration, registration_id)
             if row is None or row.telegram_id != callback.from_user.id:
                 await callback.answer("Регистрация не найдена", show_alert=True)
@@ -187,11 +229,117 @@ def router(settings, factory, sheets, sheet_lock):
                 await callback.answer("Приём ответов завершён", show_alert=True)
                 return
             else:
-                row.response, row.responded_at = ANSWERS[code], now()
-                dirty(session)
-                text = f"Ответ сохранён: {row.response}. Его можно изменить кнопками исходного сообщения."
+                if row.generation != generation or row.offer_token != token or row.status != "main":
+                    await callback.answer("Открой «Мои мероприятия» для актуальных действий", show_alert=True)
+                    return
+                if code == "no":
+                    markup = buttons(row, [("Да, отменить", "cancel"), ("Оставить регистрацию", "view")])
+                    text = "Отменить регистрацию?"
+                else:
+                    row.response, row.responded_at = ANSWERS[code], now()
+                    record(session, row, "response:" + code)
+                    dirty(session)
+                    text = f"Ответ сохранён: {row.response}. Его можно изменить кнопками исходного сообщения."
         await callback.answer()
-        await callback.message.answer(text)
+        if markup:
+            await callback.message.answer(text, reply_markup=markup)
+        else:
+            await callback.message.answer(text)
+
+    async def show_my(message, user_id, reserve_joined=None):
+        with transaction(factory) as session:
+            rows = list(session.scalars(select(Registration).where(
+                Registration.telegram_id == user_id).order_by(Registration.id)))
+            cards = []
+            for row in rows:
+                event = session.get(Event, row.event_id)
+                expire(session, event, now())
+                choices = []
+                if utc(event.starts_at) > now():
+                    if row.status in {"cancelled", "expired"}:
+                        if event.registration_open:
+                            choices.append(("Зарегистрироваться снова", "again"))
+                    else:
+                        if row.status == "pending":
+                            count = session.scalar(select(func.count()).select_from(Registration).where(
+                                Registration.event_id == event.id, Registration.status == "waiting"))
+                            choices.extend([("Встать в резерв", "join"), ("Не хочу в резерв", "ask")])
+                        elif row.status == "offered":
+                            choices.extend([("Приду", "accept"), ("Отказаться", "decline")])
+                        elif row.status == "main":
+                            choices.append(("Подтвердить участие", "confirm"))
+                        choices.append(("Отменить участие", "ask"))
+                label = f"«{event.title}»\n{status(session, row, event)}"
+                if row.id == reserve_joined and row.status == "waiting":
+                    label += "\n\n" + RESERVE_HELP
+                if row.status == "pending":
+                    label += f"\nВ резерве сейчас: {count}"
+                cards.append((label, buttons(row, choices) if choices else None))
+        if not cards:
+            await message.answer("Пока нет мероприятий. После заполнения формы нажми /start.")
+        for label, markup in cards:
+            await message.answer(label, reply_markup=markup)
+
+    @result.message(Command("my"))
+    @result.message(F.text == "Мои мероприятия")
+    async def my_events(message: Message):
+        await show_my(message, message.from_user.id)
+
+    @result.message(Command("capacity", "open", "close"))
+    async def settings_event(message: Message):
+        if not admin(message):
+            return
+        try:
+            parts = message.text.split()
+            command = parts[0].split("@")[0]
+            with transaction(factory) as session:
+                event = session.get(Event, int(parts[1]))
+                if event is None:
+                    raise ValueError("Мероприятие не найдено")
+                if command == "/capacity":
+                    limit = int(parts[2])
+                    used = session.scalar(select(func.count()).select_from(Registration).where(
+                        Registration.event_id == event.id, Registration.status.in_(["main", "reserved", "offered"])))
+                    if limit < 0 or (limit and limit < used):
+                        raise ValueError(f"Лимит не может быть меньше занятых мест: {used}")
+                    event.capacity = limit or None
+                else:
+                    event.registration_open = command == "/open"
+                dirty(session)
+            await message.answer("Настройки мероприятия обновлены")
+        except (ValueError, IndexError) as exc:
+            await message.answer(str(exc) or "Пример: /capacity 1 30; /open 1; /close 1")
+
+    @result.callback_query(F.data.startswith("seat:"))
+    async def seat_action(callback: CallbackQuery):
+        try:
+            _, number, generation, token, action = callback.data.split(":")
+            number, generation, token = int(number), int(generation), int(token)
+            confirmation = None
+            if action in {"ask", "view", "confirm", "decline"}:
+                with transaction(factory) as session:
+                    row = session.get(Registration, number)
+                    if row is None or row.telegram_id != callback.from_user.id:
+                        raise ValueError("Регистрация не найдена")
+                    if row.generation != generation or row.offer_token != token:
+                        raise ValueError("Кнопка устарела")
+                    event = session.get(Event, row.event_id)
+                    if action == "confirm":
+                        if row.status != "main" or utc(event.starts_at) <= now():
+                            raise ValueError("Подтверждение недоступно")
+                        row.response, row.responded_at = "Приду", now()
+                        record(session, row, "confirmed")
+                    elif action in {"ask", "decline"}:
+                        confirmation = buttons(row, [("Да, отменить", "cancel"), ("Оставить регистрацию", "view")])
+            else:
+                act(factory, number, callback.from_user.id, generation, token, action)
+            await callback.answer()
+            if confirmation:
+                await callback.message.answer("Отменить регистрацию?", reply_markup=confirmation)
+            await show_my(callback.message, callback.from_user.id,
+                          reserve_joined=number if action == "join" else None)
+        except (ValueError, AttributeError) as exc:
+            await callback.answer(str(exc), show_alert=True)
 
     return result
 

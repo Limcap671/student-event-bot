@@ -8,6 +8,7 @@ from openpyxl import load_workbook
 from sqlalchemy import select
 
 from .db import Account, Event, Registration, dirty
+from .registration import allocate, transaction
 
 MAX_BYTES = 5 * 1024 * 1024
 
@@ -116,20 +117,36 @@ def link_accounts(session) -> int:
 
 
 def import_rows(factory, event_id: int, rows: list[Row]) -> tuple[int, int, int]:
-    with factory.begin() as session:
-        if session.get(Event, event_id) is None:
+    with transaction(factory) as session:
+        event = session.get(Event, event_id)
+        if event is None:
             raise ValueError("Мероприятие не найдено")
         added = updated = 0
         for data in rows:
             row = session.scalar(select(Registration).where(
                 Registration.event_id == event_id, Registration.source_id == data.source_id))
             if row is None:
-                row = Registration(event_id=event_id, source_id=data.source_id)
+                duplicate = session.scalar(select(Registration).where(
+                    Registration.event_id == event_id, Registration.username == data.username))
+                if duplicate:
+                    raise ValueError("Повторная регистрация одного username: используйте прежний ID ответа")
+                from .db import now, utc
+                if not event.registration_open or utc(event.starts_at) <= now():
+                    raise ValueError("Регистрация на мероприятие закрыта")
+                row = Registration(event_id=event_id, source_id=data.source_id,
+                                   username=data.username, name=data.name, group=data.group)
                 session.add(row)
+                session.flush()
+                allocate(session, row, event)
                 added += 1
             else:
                 if row.telegram_id and row.username != data.username:
                     raise ValueError("Username уже привязанной регистрации изменён. Импорт отменён; проверьте файл.")
+                duplicate = session.scalar(select(Registration).where(
+                    Registration.event_id == event_id, Registration.username == data.username,
+                    Registration.id != row.id))
+                if duplicate and row.username != data.username:
+                    raise ValueError("Username уже используется другим участником мероприятия")
                 updated += 1
             row.username, row.name, row.group = data.username, data.name, data.group
             if data.vk_url is not None:
@@ -142,7 +159,7 @@ def import_rows(factory, event_id: int, rows: list[Row]) -> tuple[int, int, int]
 
 def connect(factory, telegram_id: int, handle: str | None) -> list[str]:
     normalized = username(handle) if handle else None
-    with factory.begin() as session:
+    with transaction(factory) as session:
         if normalized:
             previous = session.scalar(select(Account).where(Account.username == normalized))
             if previous and previous.telegram_id != telegram_id:

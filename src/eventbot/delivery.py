@@ -8,19 +8,22 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import select
 
 from .db import Event, Registration, dirty, now, utc
+from .registration import quiet, transaction
 
 ANSWERS = {"yes": "Приду", "late": "Опоздаю", "no": "Не смогу прийти", "unknown": "Пока не знаю"}
 log = logging.getLogger(__name__)
 
 
-def keyboard(registration_id: int):
-    buttons = [[InlineKeyboardButton(text=label, callback_data=f"r:{registration_id}:{code}")]
+def keyboard(registration_id: int, generation=1, token=0):
+    buttons = [[InlineKeyboardButton(text=label, callback_data=f"r:{registration_id}:{code}:{generation}:{token}")]
                for code, label in ANSWERS.items()]
-    buttons.append([InlineKeyboardButton(text="Есть вопрос", callback_data=f"r:{registration_id}:question")])
+    buttons.append([InlineKeyboardButton(text="Есть вопрос", callback_data=f"r:{registration_id}:question:{generation}:{token}")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 def due(row, event, timestamp):
+    if quiet(timestamp) or row.status != "main":
+        return False
     if not event.enabled or not row.telegram_id or row.response or row.blocked:
         return False
     start = utc(event.starts_at)
@@ -45,11 +48,12 @@ async def send_one(bot, factory, zone: str):
             return
         row, event = candidate
         row_id, chat_id = row.id, row.telegram_id
+        generation, token = row.generation, row.offer_token
         date = utc(event.starts_at).astimezone(ZoneInfo(zone)).strftime("%d.%m.%Y %H:%M")
         text = f"Придёшь на мероприятие «{event.title}»?\nНачало: {date} ({zone}).\nОтвет можно изменить до начала."
     error, delay, blocked = None, None, False
     try:
-        await bot.send_message(chat_id, text, reply_markup=keyboard(row_id))
+        await bot.send_message(chat_id, text, reply_markup=keyboard(row_id, generation, token))
     except TelegramRetryAfter as exc:
         delay, error = max(1, exc.retry_after), "Ограничение Telegram; повтор запланирован"
     except TelegramForbiddenError:
@@ -58,6 +62,8 @@ async def send_one(bot, factory, zone: str):
         delay, error = 300, "Ошибка Telegram; повтор через 5 минут"
     with factory.begin() as session:
         row = session.get(Registration, row_id)
+        if row.generation != generation or row.offer_token != token or row.status != "main":
+            return
         row.delivery_error = error
         row.blocked = blocked
         row.next_attempt_at = now() + timedelta(seconds=delay) if delay else None
@@ -73,6 +79,8 @@ async def send_one(bot, factory, zone: str):
 async def delivery_loop(bot, factory, settings):
     while True:
         try:
+            from .reserve_delivery import cycle
+            await cycle(bot, factory, settings.admins)
             await send_one(bot, factory, settings.timezone)
         except Exception as exc:
             log.error("Delivery cycle failed (%s)", type(exc).__name__)

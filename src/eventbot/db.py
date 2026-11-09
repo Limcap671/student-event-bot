@@ -26,6 +26,8 @@ class Event(Base):
     reminder_hours: Mapped[int] = mapped_column(default=24)
     max_reminders: Mapped[int] = mapped_column(default=2)
     enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    capacity: Mapped[int | None] = mapped_column(Integer)
+    registration_open: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
 class Account(Base):
@@ -53,6 +55,23 @@ class Registration(Base):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     delivery_error: Mapped[str | None] = mapped_column(String(100))
     blocked: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(24), default="main")
+    generation: Mapped[int] = mapped_column(Integer, default=1)
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    offer_token: Mapped[int] = mapped_column(Integer, default=0)
+    offer_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reserved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notified: Mapped[bool] = mapped_column(Boolean, default=False)
+    manual_notified: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class History(Base):
+    __tablename__ = "registration_history"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    registration_id: Mapped[int] = mapped_column(ForeignKey("registrations.id"), index=True)
+    generation: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class Revision(Base):
@@ -74,6 +93,22 @@ def database(url: str):
         if connection.dialect.name == "postgresql":
             connection.execute(text("SELECT pg_advisory_xact_lock(817260711)"))
         Base.metadata.create_all(connection)
+        additions = {
+            "events": {"capacity": "INTEGER", "registration_open": "BOOLEAN NOT NULL DEFAULT TRUE"},
+            "registrations": {"status": "VARCHAR(24) NOT NULL DEFAULT 'main'",
+                "generation": "INTEGER NOT NULL DEFAULT 1", "queued_at": "TIMESTAMP",
+                "offer_token": "INTEGER NOT NULL DEFAULT 0", "offer_deadline": "TIMESTAMP",
+                "reserved_at": "TIMESTAMP", "notified": "BOOLEAN NOT NULL DEFAULT FALSE",
+                "manual_notified": "BOOLEAN NOT NULL DEFAULT FALSE"}}
+        schema_upgraded = False
+        for table, columns in additions.items():
+            existing = {c["name"] for c in inspect(connection).get_columns(table)}
+            for name, definition in columns.items():
+                if name not in existing:
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {definition}"))
+                    schema_upgraded = True
+        if schema_upgraded:
+            connection.execute(text("UPDATE revision SET value = value + 1 WHERE id = 1"))
         upgraded = "vk_url" not in {column["name"] for column in inspect(connection).get_columns("registrations")}
         if upgraded:
             connection.execute(text("ALTER TABLE registrations ADD COLUMN vk_url VARCHAR(2048)"))

@@ -15,7 +15,9 @@ from eventbot.sheets import Sheets
 
 
 @pytest.fixture
-def factory(tmp_path):
+def factory(tmp_path, monkeypatch):
+    # Legacy reminder tests isolate eligibility; quiet-hour boundaries have separate tests.
+    monkeypatch.setattr("eventbot.delivery.quiet", lambda timestamp: False)
     factory = database(f"sqlite:///{tmp_path / 'test.db'}")
     with factory.begin() as session:
         session.add(Event(id=1, title="Встреча", starts_at=now() + timedelta(days=2),
@@ -40,11 +42,12 @@ def test_start_before_import_and_reimport_preserves_answer(factory):
         assert (registration.telegram_id, registration.response, registration.sends) == (123, "Приду", 2)
 
 
-def test_duplicate_username_not_linked(factory):
+def test_duplicate_username_import_rejected(factory):
     connect(factory, 123, "student")
-    import_rows(factory, 1, [row("1"), row("2")])
+    with pytest.raises(ValueError, match="Повторная регистрация"):
+        import_rows(factory, 1, [row("1"), row("2")])
     with factory() as session:
-        assert all(r.telegram_id is None for r in session.scalars(select(Registration)))
+        assert list(session.scalars(select(Registration))) == []
 
 
 def test_username_transfer_does_not_steal_binding(factory):
@@ -290,11 +293,11 @@ def test_vk_export_appends_column_without_shifting_existing_fields(factory):
         "sheetId": 0, "title": "Bot", "gridProperties": {"rowCount": 1000, "columnCount": 14}}}]}
     sheets.sync(factory)
     call = api.values.return_value.update.call_args.kwargs
-    assert call["range"] == "'Bot'!A1:O2"
+    assert call["range"] == "'Bot'!A1:P2"
     assert call["valueInputOption"] == "RAW"
     values = call["body"]["values"]
-    assert values[0][-1] == "Ссылка на VK"
-    assert values[1][-1] == "https://vk.com/student"
+    assert values[0][14] == "Ссылка на VK"
+    assert values[1][14] == "https://vk.com/student"
     assert values[1][9] == "Нет ответа"
-    assert all(len(r) == len(HEADERS) == 15 for r in values)
-    assert api.batchUpdate.call_args.kwargs["body"]["requests"][0]["updateSheetProperties"]["properties"]["gridProperties"]["columnCount"] == 15
+    assert all(len(r) == len(HEADERS) == 16 for r in values)
+    assert api.batchUpdate.call_args.kwargs["body"]["requests"][0]["updateSheetProperties"]["properties"]["gridProperties"]["columnCount"] == 16
