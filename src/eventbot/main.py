@@ -20,8 +20,11 @@ from .registration import transaction, status, act, expire, cancel, available, r
 from .reserve_delivery import buttons
 
 HELP = """Команды организатора:
-/event Название | 2026-12-20T18:00 | @организатор | 3 | 24 | 2
-Создать выключенное мероприятие: дней до запроса, интервал напоминаний в часах, число повторов.
+/event Название | 2026-12-20T18:00 | @организатор | 3 | 24 | 2 | 30
+Создать мероприятие с выключенной рассылкой.
+Числа по порядку: дней до первого запроса, часов между напоминаниями, число повторов, лимит основных участников.
+В примере лимит — 30 человек; остальные смогут вступить в резерв. 0 — без лимита.
+Старый формат без последнего числа тоже работает: лимит не устанавливается.
 /events — мероприятия
 Отправьте XLSX с подписью /import ID_мероприятия
 /enable ID — включить рассылку
@@ -97,7 +100,12 @@ def router(settings, factory, sheets, sheet_lock):
             return
         try:
             parts = message.text.split(maxsplit=1)[1].split("|")
-            title, date, handle, days, interval, repeats = [p.strip() for p in parts]
+            if len(parts) not in {6, 7}:
+                raise ValueError("Нужно 6 или 7 полей")
+            title, date, handle, days, interval, repeats = [p.strip() for p in parts[:6]]
+            capacity = int(parts[6].strip()) if len(parts) == 7 else 0
+            if not 0 <= capacity <= 2147483647:
+                raise ValueError("Лимит должен быть целым неотрицательным числом")
             start_at = datetime.fromisoformat(date)
             if start_at.tzinfo is None:
                 start_at = start_at.replace(tzinfo=ZoneInfo(settings.timezone))
@@ -109,12 +117,14 @@ def router(settings, factory, sheets, sheet_lock):
                 raise ValueError("Дни: 1–365; интервал: 1–720 часов; повторы: 0–10")
             with factory.begin() as session:
                 event = Event(title=title, starts_at=start_at, organizer=handle,
-                              days_before=days, reminder_hours=interval, max_reminders=repeats)
+                              days_before=days, reminder_hours=interval, max_reminders=repeats,
+                              capacity=capacity or None)
                 session.add(event)
                 session.flush()
                 event_id = event.id
                 dirty(session)
-            await message.answer(f"Создано мероприятие {event_id}. Рассылка выключена.\nОтправьте XLSX с подписью /import {event_id}")
+            capacity_text = f"{capacity} человек. При заполнении мест участникам будет предложен резерв" if capacity else "без ограничений"
+            await message.answer(f"Создано мероприятие {event_id}. Рассылка выключена.\nЛимит основных участников: {capacity_text}.\nИзменить лимит: /capacity {event_id} ЧИСЛО\nОтправьте XLSX с подписью /import {event_id}")
         except (ValueError, IndexError):
             await message.answer("Неверные параметры.\n" + HELP)
 

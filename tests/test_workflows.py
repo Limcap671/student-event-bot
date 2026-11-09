@@ -215,6 +215,28 @@ def test_non_admin_cannot_create_event(factory):
         assert len(list(session.scalars(select(Event)))) == 1
 
 
+@pytest.mark.parametrize("suffix,expected,created", [
+    (" | 30", 30, True), (" | 0", None, True), ("", None, True),
+    (" | -1", None, False), (" | тридцать", None, False),
+    (" | 2.5", None, False), (" | 2147483648", None, False)])
+def test_create_event_capacity(factory, suffix, expected, created):
+    from eventbot.main import router
+
+    handlers = router(SimpleNamespace(admins={999}, timezone="Europe/Moscow"), factory, None, None)
+    handler = handlers.message.handlers[2].callback
+    date = (now() + timedelta(days=30)).isoformat()
+    message = SimpleNamespace(from_user=SimpleNamespace(id=999), answer=AsyncMock(),
+        text=f"/event Конференция | {date} | @organizer | 3 | 24 | 2{suffix}")
+    asyncio.run(handler(message))
+    with factory() as session:
+        events = list(session.scalars(select(Event).where(Event.title == "Конференция")))
+        assert len(events) == int(created)
+        if created:
+            assert events[0].capacity == expected
+            assert not events[0].enabled
+            assert "Лимит основных участников" in message.answer.call_args.args[0]
+
+
 def test_vk_header_case_and_custom_name():
     content = workbook_bytes([(*COLUMNS, "Ссылка на вк"), ["1", "student", "Иванов", "101", " https://vk.com/student "]])
     assert parse_xlsx(content, COLUMNS)[0].vk_url == "https://vk.com/student"
