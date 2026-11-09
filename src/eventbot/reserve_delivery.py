@@ -7,10 +7,17 @@ from .db import Event, Registration, now, utc
 from .registration import (transaction, expire, available, offer_time, quiet,
                            record, cancel, MOSCOW)
 
+BUTTON_EMOJI = {
+    "Приду": "✅", "Отказаться": "❌", "Встать в резерв": "⏳",
+    "Не хочу в резерв": "🚫", "Подтвердить участие": "✅",
+    "Отменить участие": "❌", "Зарегистрироваться снова": "🔄",
+    "Да, отменить": "❌", "Оставить регистрацию": "✅",
+}
+
 
 def buttons(row, choices, token=None):
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text=label, callback_data=
+        InlineKeyboardButton(text=f"{BUTTON_EMOJI[label]} {label}" if label in BUTTON_EMOJI else label, callback_data=
             f"seat:{row.id}:{row.generation}:{row.offer_token if token is None else token}:{action}")]
         for label, action in choices])
 

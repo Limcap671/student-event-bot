@@ -11,13 +11,14 @@ from .db import Event, Registration, dirty, now, utc
 from .registration import quiet, transaction
 
 ANSWERS = {"yes": "Приду", "late": "Опоздаю", "no": "Не смогу прийти", "unknown": "Пока не знаю"}
+ANSWER_EMOJI = {"yes": "✅", "late": "🕒", "no": "❌", "unknown": "🤔"}
 log = logging.getLogger(__name__)
 
 
 def keyboard(registration_id: int, generation=1, token=0):
-    buttons = [[InlineKeyboardButton(text=label, callback_data=f"r:{registration_id}:{code}:{generation}:{token}")]
+    buttons = [[InlineKeyboardButton(text=f"{ANSWER_EMOJI[code]} {label}", callback_data=f"r:{registration_id}:{code}:{generation}:{token}")]
                for code, label in ANSWERS.items()]
-    buttons.append([InlineKeyboardButton(text="Есть вопрос", callback_data=f"r:{registration_id}:question:{generation}:{token}")])
+    buttons.append([InlineKeyboardButton(text="💬 Есть вопрос", callback_data=f"r:{registration_id}:question:{generation}:{token}")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
