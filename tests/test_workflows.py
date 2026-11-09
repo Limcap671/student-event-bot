@@ -50,6 +50,25 @@ def test_duplicate_username_import_rejected(factory):
         assert list(session.scalars(select(Registration))) == []
 
 
+@pytest.mark.parametrize("user_id,found", [(123, True), (456, False)])
+def test_contact_only_shows_own_events_without_changing_response(factory, user_id, found):
+    from eventbot.main import router
+
+    import_rows(factory, 1, [row()])
+    connect(factory, 123, "student")
+    handlers = router(SimpleNamespace(admins={999}), factory, None, None)
+    handler = next(h.callback for h in handlers.message.handlers if h.callback.__name__ == "contact")
+    message = SimpleNamespace(from_user=SimpleNamespace(id=user_id), answer=AsyncMock())
+    asyncio.run(handler(message))
+    text = message.answer.call_args.args[0]
+    assert ("@organizer" in text) == found
+    assert ("Встреча" in text) == found
+    if not found:
+        assert "/start" in text
+    with factory() as session:
+        assert session.scalar(select(Registration)).response is None
+
+
 def test_username_transfer_does_not_steal_binding(factory):
     import_rows(factory, 1, [row()])
     connect(factory, 123, "student")

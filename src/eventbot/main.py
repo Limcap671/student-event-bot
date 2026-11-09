@@ -34,11 +34,13 @@ HELP = """Команды организатора:
 /capacity ID ЛИМИТ — установить вместимость (0 — без лимита)
 /open ID, /close ID — открыть / закрыть регистрацию
 /my — мои мероприятия
+/contact — контакты ответственных за твои мероприятия
 Дата без часового пояса трактуется в настроенном TIMEZONE. Перед включением проверьте импорт.
 """
 
 STUDENT_HELP = """Что умеет бот:
 /my — покажет твои мероприятия и актуальный статус участия.
+/contact — покажет username ответственных за регистрацию на твои мероприятия.
 
 В «Моих мероприятиях» можно:
 • подтвердить участие или отменить регистрацию;
@@ -47,7 +49,7 @@ STUDENT_HELP = """Что умеет бот:
 
 Если ты в резерве и место освободится, бот пришлёт предложение. На ответ будет 6 часов.
 Напоминания и предложения приходят с 09:00 до 22:00 по Москве.
-Если появятся вопросы, нажми «Есть вопрос» в сообщении с запросом участия — бот покажет контакт организатора.
+Если появятся вопросы, отправь /contact или нажми «Есть вопрос» в сообщении с запросом участия — бот покажет контакт организатора.
 
 /start — повторно проверить регистрации после заполнения формы.
 /help — показать эту подсказку."""
@@ -65,6 +67,10 @@ RESERVE_HELP = """Ты в резерве! Вот как он работает:
 async def answer_long(message, text):
     for offset in range(0, len(text), 3500):
         await message.answer(text[offset:offset + 3500])
+
+
+def organizer_contact(event):
+    return f"По вопросам мероприятия «{event.title}» напиши организатору: @{event.organizer}"
 
 
 def router(settings, factory, sheets, sheet_lock):
@@ -231,7 +237,7 @@ def router(settings, factory, sheets, sheet_lock):
                 return
             event = session.get(Event, row.event_id)
             if code == "question":
-                text = f"По вопросам мероприятия «{event.title}» напиши организатору: @{event.organizer}"
+                text = organizer_contact(event)
             elif code not in ANSWERS:
                 await callback.answer("Некорректный ответ", show_alert=True)
                 return
@@ -350,6 +356,16 @@ def router(settings, factory, sheets, sheet_lock):
                           reserve_joined=number if action == "join" else None)
         except (ValueError, AttributeError) as exc:
             await callback.answer(str(exc), show_alert=True)
+
+    @result.message(Command("contact"))
+    async def contact(message: Message):
+        with factory() as session:
+            events = list(session.scalars(select(Event).join(Registration).where(
+                Registration.telegram_id == message.from_user.id).distinct().order_by(Event.id)))
+            text = "\n\n".join(organizer_contact(event) for event in events)
+        await answer_long(message, text or
+            "Пока нет найденных регистраций. После заполнения формы нажми /start. "
+            "Контакты ответственных появятся здесь, когда организатор импортирует твою регистрацию.")
 
     return result
 
