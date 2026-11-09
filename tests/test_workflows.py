@@ -50,6 +50,56 @@ def test_duplicate_username_import_rejected(factory):
         assert list(session.scalars(select(Registration))) == []
 
 
+@pytest.mark.parametrize("args,user,valid", [
+    ("1 5 12 4",999,True), ("1 1 1 0",999,True),
+    ("1 0 12 4",999,False), ("1 5 0 4",999,False),
+    ("1 5 12 11",999,False), ("1 5 12 4",123,False),
+    ("999 5 12 4",999,False), ("1 5 12",999,False)])
+def test_reminder_settings_validation_and_permissions(factory,args,user,valid):
+    from eventbot.main import router
+    handlers=router(SimpleNamespace(admins={999}),factory,None,None)
+    handler=next(h.callback for h in handlers.message.handlers if h.callback.__name__ == "reminders")
+    message=SimpleNamespace(text=f"/reminders {args}",from_user=SimpleNamespace(id=user),answer=AsyncMock())
+    asyncio.run(handler(message))
+    with factory() as session:
+        e=session.get(Event,1)
+        expected=tuple(map(int,args.split()[1:])) if valid else (3,24,2)
+        assert (e.days_before,e.reminder_hours,e.max_reminders) == expected
+    if user != 999:
+        message.answer.assert_not_called()
+
+
+def test_changed_reminders_use_last_send_without_resetting_answers(factory):
+    from eventbot.main import router
+    import_rows(factory,1,[row()])
+    connect(factory,123,"student")
+    timestamp=now()
+    with factory.begin() as session:
+        r=session.scalar(select(Registration))
+        r.sends,r.last_sent_at=1,timestamp-timedelta(hours=12)
+        assert not due(r,session.get(Event,1),timestamp)
+    handlers=router(SimpleNamespace(admins={999}),factory,None,None)
+    handler=next(h.callback for h in handlers.message.handlers if h.callback.__name__ == "reminders")
+    message=SimpleNamespace(text="/reminders 1 3 1 2",from_user=SimpleNamespace(id=999),answer=AsyncMock())
+    asyncio.run(handler(message))
+    with factory() as session:
+        r=session.scalar(select(Registration))
+        assert due(r,session.get(Event,1),timestamp)
+        assert r.sends == 1
+        assert r.last_sent_at is not None
+    with factory.begin() as session:
+        session.scalar(select(Registration)).response="Приду"
+    message.text="/reminders 1 3 1 5"
+    asyncio.run(handler(message))
+    with factory() as session:
+        r=session.scalar(select(Registration))
+        assert r.response == "Приду"
+        assert not due(r,session.get(Event,1),timestamp)
+    message.text="/reminders 1"
+    asyncio.run(handler(message))
+    assert "Повторов после первого запроса: 5" in message.answer.call_args.args[0]
+
+
 @pytest.mark.parametrize("user_id,found", [(123, True), (456, False)])
 def test_contact_only_shows_own_events_without_changing_response(factory, user_id, found):
     from eventbot.main import router

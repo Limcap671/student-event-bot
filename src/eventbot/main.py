@@ -32,6 +32,8 @@ HELP = """Команды организатора:
 /status ID — статистика
 /sync — обновить Google Таблицу
 /capacity ID ЛИМИТ — установить вместимость (0 — без лимита)
+/reminders ID ДНИ ЧАСЫ ПОВТОРЫ — изменить сроки и число напоминаний
+/reminders ID — посмотреть текущие настройки (например: /reminders 1 3 24 2)
 /open ID, /close ID — открыть / закрыть регистрацию
 /my — мои мероприятия
 /contact — контакты ответственных за твои мероприятия
@@ -366,6 +368,41 @@ def router(settings, factory, sheets, sheet_lock):
         await answer_long(message, text or
             "Пока нет найденных регистраций. После заполнения формы нажми /start. "
             "Контакты ответственных появятся здесь, когда организатор импортирует твою регистрацию.")
+
+    @result.message(Command("reminders"))
+    async def reminders(message: Message):
+        if not admin(message):
+            return
+        usage = "Формат: /reminders ID ДНИ ЧАСЫ ПОВТОРЫ\nНапример: /reminders 1 3 24 2\nПосмотреть настройки: /reminders 1"
+        try:
+            parts = message.text.split()
+            if len(parts) not in {2, 5}:
+                raise ValueError(usage)
+            with transaction(factory) as session:
+                event = session.get(Event, int(parts[1]))
+                if event is None:
+                    raise ValueError("Мероприятие не найдено")
+                changed = len(parts) == 5
+                if changed:
+                    if utc(event.starts_at) <= now():
+                        raise ValueError("Мероприятие уже началось; настройки менять нельзя")
+                    days, hours, repeats = map(int, parts[2:])
+                    if not (1 <= days <= 365 and 1 <= hours <= 720 and 0 <= repeats <= 10):
+                        raise ValueError("Дни: 1–365; интервал в часах: 1–720; повторы: 0–10")
+                    event.days_before, event.reminder_hours, event.max_reminders = days, hours, repeats
+                    dirty(session)
+                text = (f"«{event.title}»\nПервый запрос: за {event.days_before} дн. до начала.\n"
+                        f"Интервал: {event.reminder_hours} ч.\nПовторов после первого запроса: {event.max_reminders}.\n"
+                        f"Рассылка: {'включена' if event.enabled else 'выключена'}.")
+                if changed:
+                    text += ("\nНастройки сохранены. Уже отправленные сообщения учитываются; ответы не сбрасываются. "
+                             "Интервал отсчитывается от последней отправки. Если новый срок уже наступил, "
+                             "сообщения могут начать отправляться сразу при включённой рассылке. "
+                             "Ночью с 22:00 до 09:00 по Москве отправок нет. "
+                             "Срок ответа на предложение из резерва остаётся 6 часов.")
+            await answer_long(message, text)
+        except (ValueError, IndexError) as exc:
+            await message.answer(f"{exc}\n{usage}" if str(exc) != usage else usage)
 
     return result
 
