@@ -254,7 +254,7 @@ def test_callback_ownership_question_and_answer(factory):
     callback_handler = handlers.callback_query.handlers[0].callback
     callback = SimpleNamespace(
         data=f"r:{registration_id}:yes", from_user=SimpleNamespace(id=456),
-        answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()))
+        answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock()))
     asyncio.run(callback_handler(callback))
     with factory() as session:
         assert session.get(Registration, registration_id).response is None

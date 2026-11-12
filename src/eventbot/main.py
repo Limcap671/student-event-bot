@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ChatType
 from aiogram.filters import Command, CommandStart
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy import func, select
 
@@ -73,6 +74,14 @@ async def answer_long(message, text):
 
 def organizer_contact(event):
     return f"По вопросам мероприятия «{event.title}» напиши организатору: @{event.organizer}"
+
+
+async def edit_card(message, text, markup=None):
+    try:
+        await message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in exc.message.lower():
+            raise
 
 
 def router(settings, factory, sheets, sheet_lock):
@@ -257,19 +266,21 @@ def router(settings, factory, sheets, sheet_lock):
                     row.response, row.responded_at = ANSWERS[code], now()
                     record(session, row, "response:" + code)
                     dirty(session)
-                    text = f"Ответ сохранён: {row.response}. Его можно изменить кнопками исходного сообщения."
+                    text = f"«{event.title}»\nОтвет сохранён: {row.response}.\nУправление участием: /my"
         await callback.answer()
-        if markup:
-            await callback.message.answer(text, reply_markup=markup)
-        else:
+        if code == "question":
             await callback.message.answer(text)
+        else:
+            await edit_card(callback.message, text, markup)
 
-    async def show_my(message, user_id, reserve_joined=None):
+    async def show_my(message, user_id, reserve_joined=None, edit_registration=None):
         with transaction(factory) as session:
             rows = list(session.scalars(select(Registration).where(
                 Registration.telegram_id == user_id).order_by(Registration.id)))
             cards = []
             for row in rows:
+                if edit_registration is not None and row.id != edit_registration:
+                    continue
                 event = session.get(Event, row.event_id)
                 expire(session, event, now())
                 choices = []
@@ -284,7 +295,7 @@ def router(settings, factory, sheets, sheet_lock):
                             choices.extend([("Встать в резерв", "join"), ("Не хочу в резерв", "ask")])
                         elif row.status == "offered":
                             choices.extend([("Приду", "accept"), ("Отказаться", "decline")])
-                        elif row.status == "main":
+                        elif row.status == "main" and row.response not in {"Приду", "Опоздаю"}:
                             choices.append(("Подтвердить участие", "confirm"))
                         choices.append(("Отменить участие", "ask"))
                 label = f"«{event.title}»\n{status(session, row, event)}"
@@ -296,7 +307,10 @@ def router(settings, factory, sheets, sheet_lock):
         if not cards:
             await message.answer("Пока нет мероприятий. После заполнения формы нажми /start.")
         for label, markup in cards:
-            await message.answer(label, reply_markup=markup)
+            if edit_registration is not None:
+                await edit_card(message, label, markup)
+            else:
+                await message.answer(label, reply_markup=markup)
 
     @result.message(Command("my"))
     @result.message(F.text == "Мои мероприятия")
@@ -353,9 +367,11 @@ def router(settings, factory, sheets, sheet_lock):
                 act(factory, number, callback.from_user.id, generation, token, action)
             await callback.answer()
             if confirmation:
-                await callback.message.answer("Отменить регистрацию?", reply_markup=confirmation)
-            await show_my(callback.message, callback.from_user.id,
-                          reserve_joined=number if action == "join" else None)
+                await edit_card(callback.message, "Отменить регистрацию?", confirmation)
+            else:
+                await show_my(callback.message, callback.from_user.id,
+                              reserve_joined=number if action == "join" else None,
+                              edit_registration=number)
         except (ValueError, AttributeError) as exc:
             await callback.answer(str(exc), show_alert=True)
 

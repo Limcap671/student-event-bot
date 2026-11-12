@@ -253,8 +253,34 @@ def test_reminder_buttons_after_reregistration(setup):
         r=s.get(Registration,a)
         data=keyboard(r.id,r.generation,r.offer_token).inline_keyboard[0][0].callback_data
     callback=SimpleNamespace(data=data,from_user=SimpleNamespace(id=1),answer=AsyncMock(),
-                             message=SimpleNamespace(answer=AsyncMock()))
+                             message=SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock()))
     handler=router(SimpleNamespace(admins={999}),f,None,None).callback_query.handlers[0].callback
     asyncio.run(handler(callback))
     with f() as s:
         assert s.get(Registration,a).response == "Приду"
+    callback.message.answer.assert_not_called()
+    assert callback.message.edit_text.call_args.kwargs["reply_markup"] is None
+
+
+def test_seat_actions_edit_one_card_instead_of_sending_duplicates(setup):
+    from eventbot.main import router
+    f,_=setup
+    a=add(f,1)
+    handlers=router(SimpleNamespace(admins={999}),f,None,None)
+    handler=next(h.callback for h in handlers.callback_query.handlers if h.callback.__name__ == "seat_action")
+    with f() as s:
+        r=s.get(Registration,a)
+        prefix=f"seat:{a}:{r.generation}:{r.offer_token}:"
+    callback=SimpleNamespace(data=prefix+"confirm",from_user=SimpleNamespace(id=1),answer=AsyncMock(),
+        message=SimpleNamespace(answer=AsyncMock(),edit_text=AsyncMock()))
+    asyncio.run(handler(callback))
+    assert "Участие подтверждено" in callback.message.edit_text.call_args.args[0]
+    labels=[b.text for line in callback.message.edit_text.call_args.kwargs["reply_markup"].inline_keyboard for b in line]
+    assert not any("Подтвердить" in label for label in labels)
+    callback.data=prefix+"ask"
+    asyncio.run(handler(callback))
+    assert callback.message.edit_text.call_args.args[0] == "Отменить регистрацию?"
+    callback.data=prefix+"cancel"
+    asyncio.run(handler(callback))
+    assert "Регистрация отменена" in callback.message.edit_text.call_args.args[0]
+    callback.message.answer.assert_not_called()

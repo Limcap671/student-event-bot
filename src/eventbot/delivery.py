@@ -51,7 +51,7 @@ async def send_one(bot, factory, zone: str):
         row_id, chat_id = row.id, row.telegram_id
         generation, token = row.generation, row.offer_token
         date = utc(event.starts_at).astimezone(ZoneInfo(zone)).strftime("%d.%m.%Y %H:%M")
-        text = f"Придёшь на мероприятие «{event.title}»?\nНачало: {date} ({zone}).\nОтвет можно изменить до начала."
+        text = f"Придёшь на мероприятие «{event.title}»?\nНачало: {date} ({zone}).\nУправление участием до начала: /my."
     error, delay, blocked = None, None, False
     try:
         await bot.send_message(chat_id, text, reply_markup=keyboard(row_id, generation, token))
