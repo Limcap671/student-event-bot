@@ -78,8 +78,9 @@ def cancel(session, row, action="cancelled"):
     row.status = action
     row.offer_deadline = row.reserved_at = None
     row.offer_token += 1
-    row.response = "Не смогу прийти"
-    row.responded_at = now()
+    if action == "cancelled":
+        row.response = "Не смогу прийти"
+        row.responded_at = now()
     record(session, row, action)
 
 
@@ -88,8 +89,9 @@ def expire(session, event, timestamp):
         if row.status == "offered" and utc(row.offer_deadline) <= timestamp:
             cancel(session, row, "expired")
         elif row.status == "reserved" and utc(row.reserved_at) + timedelta(minutes=5) <= timestamp:
-            # An interrupted send has uncertain delivery. Invalidate its buttons and release it.
-            cancel(session, row, "expired")
+            # Delivery was uncertain. Keep the queue position but invalidate old buttons.
+            row.status, row.reserved_at = "waiting", None
+            row.offer_token += 1
             record(session, row, "send_interrupted")
 
 

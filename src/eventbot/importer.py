@@ -41,7 +41,7 @@ def parse_xlsx(content: bytes, columns: tuple[str, str, str, str], vk_column: st
     except (BadZipFile, KeyError, OSError) as error:
         raise ValueError("Не удалось прочитать XLSX") from error
     try:
-        rows = workbook.active.iter_rows()
+        rows = workbook.worksheets[0].iter_rows()
         first = next(rows, None)
         if first is None:
             raise ValueError("Файл пуст")

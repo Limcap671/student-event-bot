@@ -4,7 +4,7 @@ from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 from sqlalchemy import select
 
-from .db import Event, Registration, Revision, utc
+from .db import Event, Registration, Revision, now, utc
 from .registration import status
 
 HEADERS = ["ID мероприятия", "Мероприятие", "Начало", "ID ответа формы", "ФИО", "Группа",
@@ -16,12 +16,16 @@ class Sheets:
     def __init__(self, settings):
         self.settings = settings
         self.client = None
+        self.initialized = False
+        self.next_start = None
 
     def sync(self, factory, force=False) -> bool:
         with factory() as session:
             revision = session.get(Revision, 1)
             version = revision.value
-            if version == revision.synced and not force:
+            timestamp = now()
+            if (self.initialized and version == revision.synced and not force
+                    and (self.next_start is None or timestamp < self.next_start)):
                 return False
             zone = ZoneInfo(self.settings.timezone)
 
@@ -29,7 +33,11 @@ class Sheets:
                 return utc(value).astimezone(zone).isoformat() if value else ""
 
             values = [HEADERS]
+            next_start = None
             for row, event in session.execute(select(Registration, Event).join(Event).order_by(Registration.id)):
+                start = utc(event.starts_at)
+                if start > timestamp and (next_start is None or start < next_start):
+                    next_start = start
                 values.append([event.id, event.title, date(event.starts_at), row.source_id,
                                row.name, row.group, "@" + row.username,
                                str(row.telegram_id) if row.telegram_id else "",
@@ -68,4 +76,6 @@ class Sheets:
         ).execute(num_retries=2)
         with factory.begin() as session:
             session.get(Revision, 1).synced = version
+        self.initialized = True
+        self.next_start = next_start
         return True

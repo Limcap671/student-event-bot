@@ -1,9 +1,11 @@
+import asyncio
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from .db import Event, Registration, now, utc
+from .db import Event, OrganizerAlert, Registration, now, utc
 from .registration import (transaction, expire, available, offer_time, quiet,
                            record, cancel, MOSCOW)
 
@@ -39,9 +41,18 @@ async def cycle(bot, factory, admins):
                 earliest = offer_time(timestamp)
                 if earliest + timedelta(hours=6) > utc(event.starts_at):
                     if not row.manual_notified and not quiet(timestamp):
-                        job = ("manual", row.id, event.title, None, None)
-                        break
-                elif earliest <= timestamp and row.telegram_id:
+                        for admin in sorted(admins):
+                            key = (row.id, row.generation, admin)
+                            alert = session.get(OrganizerAlert, key)
+                            if alert is None or (not alert.delivered and
+                                    (not alert.retry_at or utc(alert.retry_at) <= timestamp)):
+                                job = ("manual", row.id, event.title, admin, None)
+                                alert_key = key
+                                break
+                        if job:
+                            break
+                elif (earliest <= timestamp and row.telegram_id and
+                      (not row.next_attempt_at or utc(row.next_attempt_at) <= timestamp)):
                     row.status, row.reserved_at = "reserved", timestamp
                     row.offer_token += 1
                     record(session, row, "offer_reserved")
@@ -51,6 +62,8 @@ async def cycle(bot, factory, admins):
             if not quiet(timestamp):
                 row = session.scalar(select(Registration).where(
                     Registration.event_id == event.id, Registration.status == "pending",
+                    Registration.blocked.is_(False),
+                    or_(Registration.next_attempt_at.is_(None), Registration.next_attempt_at <= timestamp),
                     Registration.notified.is_(False), Registration.telegram_id.is_not(None)).order_by(Registration.id))
                 if row:
                     job = ("pending", row.id, f"«{event.title}»: основные места заняты. В резерве сейчас: {len(waiting)}.",
@@ -64,32 +77,43 @@ async def cycle(bot, factory, admins):
     delivered = None
     try:
         if kind == "manual":
-            if not admins:
-                return
-            for admin in admins:
-                await bot.send_message(admin, f"«{title}»: свободное место и резерв, но полных 6 часов до начала нет. Требуется ручное решение организатора.")
+            await bot.send_message(chat, f"«{title}»: свободное место и резерв, но полных 6 часов до начала нет. Требуется ручное решение организатора.")
         elif kind == "offer":
             delivered = await bot.send_message(chat, "На мероприятии освободилось место!\n\n"
                 f"«{title}»\nТы можешь перейти из резерва в основной список.\n\n"
                 f"Ответь до {deadline.astimezone(MOSCOW):%H:%M} (Москва).", reply_markup=markup)
         else:
             await bot.send_message(chat, title, reply_markup=markup)
-    except Exception:
+    except Exception as exc:
+        delay = max(1, exc.retry_after) if isinstance(exc, TelegramRetryAfter) else 300
+        retry_at = now() + timedelta(seconds=delay)
         with transaction(factory) as session:
             row = session.get(Registration, row_id)
             if identity and [str(row.generation), str(row.offer_token)] != identity:
                 return
-            if kind == "offer" and row.status == "reserved":
-                cancel(session, row, "expired")
-                record(session, row, "offer_send_failed")
-            elif kind == "pending":
-                row.notified = True
-                record(session, row, "reserve_invitation_failed")
+            if kind == "manual":
+                session.merge(OrganizerAlert(registration_id=row_id, generation=alert_key[1],
+                                             admin_id=chat, delivered=False, retry_at=retry_at))
+            else:
+                row.delivery_error = type(exc).__name__
+                row.blocked = isinstance(exc, TelegramForbiddenError)
+                row.next_attempt_at = None if row.blocked else retry_at
+                if kind == "offer" and row.status == "reserved":
+                    if row.blocked:
+                        cancel(session, row, "expired")
+                    else:
+                        row.status, row.reserved_at = "waiting", None
+                        row.offer_token += 1
+                record(session, row, "offer_send_failed" if kind == "offer" else "reserve_invitation_failed")
+        if isinstance(exc, TelegramRetryAfter):
+            await asyncio.sleep(delay)
         return
     with transaction(factory) as session:
         row = session.get(Registration, row_id)
         if identity and [str(row.generation), str(row.offer_token)] != identity:
             return
+        if kind != "manual":
+            row.next_attempt_at = row.delivery_error = None
         if kind == "offer" and row.status == "reserved":
             # Start the full six-hour interval only after successful Telegram delivery.
             row.status, row.offer_deadline = "offered", now() + timedelta(hours=6)
@@ -99,7 +123,13 @@ async def cycle(bot, factory, admins):
             row.notified = True
             record(session, row, "reserve_invited")
         elif kind == "manual":
-            row.manual_notified = True
+            session.merge(OrganizerAlert(registration_id=row_id, generation=alert_key[1],
+                                         admin_id=chat, delivered=True))
+            session.flush()
+            sent = set(session.scalars(select(OrganizerAlert.admin_id).where(
+                OrganizerAlert.registration_id == row_id, OrganizerAlert.generation == row.generation,
+                OrganizerAlert.delivered.is_(True))))
+            row.manual_notified = admins <= sent
             record(session, row, "organizer_notified")
     if kind == "offer" and delivered:
         try:

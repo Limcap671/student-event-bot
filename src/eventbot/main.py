@@ -9,7 +9,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ChatType
 from aiogram.filters import Command, CommandStart
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, KeyboardButton, Message, ReplyKeyboardMarkup
 from sqlalchemy import func, select
 
 from .config import Settings
@@ -41,6 +41,10 @@ HELP = """Команды организатора:
 Дата без часового пояса трактуется в настроенном TIMEZONE. Перед включением проверьте импорт.
 """
 
+MY_EVENTS = "Мои мероприятия"
+MENU = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=MY_EVENTS)]],
+                           resize_keyboard=True, is_persistent=True)
+
 STUDENT_HELP = """Что умеет бот:
 /my — покажет твои мероприятия и актуальный статус участия.
 /contact — покажет username ответственных за регистрацию на твои мероприятия.
@@ -67,9 +71,9 @@ RESERVE_HELP = """Ты в резерве! Вот как он работает:
 Актуальную позицию всегда можно посмотреть через /my. Там же можно выйти из резерва. При повторном вступлении ты попадёшь в конец очереди."""
 
 
-async def answer_long(message, text):
+async def answer_long(message, text, markup=None):
     for offset in range(0, len(text), 3500):
-        await message.answer(text[offset:offset + 3500])
+        await message.answer(text[offset:offset + 3500], reply_markup=markup)
 
 
 def organizer_contact(event):
@@ -105,11 +109,11 @@ def router(settings, factory, sheets, sheet_lock):
         if admin(message):
             text += "\n\n" + HELP
         text += "\n\n" + STUDENT_HELP
-        await answer_long(message, text)
+        await answer_long(message, text, MENU)
 
     @result.message(Command("help"))
     async def help_command(message: Message):
-        await message.answer(HELP if admin(message) else STUDENT_HELP)
+        await message.answer(HELP if admin(message) else STUDENT_HELP, reply_markup=MENU)
 
     @result.message(Command("event"))
     async def create_event(message: Message):
@@ -266,7 +270,9 @@ def router(settings, factory, sheets, sheet_lock):
                     row.response, row.responded_at = ANSWERS[code], now()
                     record(session, row, "response:" + code)
                     dirty(session)
-                    text = f"«{event.title}»\nОтвет сохранён: {row.response}.\nУправление участием: /my"
+                    text = (f"✅ Участие в мероприятии «{event.title}» подтверждено."
+                            if code == "yes" else
+                            f"«{event.title}»\nОтвет сохранён: {row.response}.\nУправление участием: /my")
         await callback.answer()
         if code == "question":
             await callback.message.answer(text)
@@ -313,7 +319,7 @@ def router(settings, factory, sheets, sheet_lock):
                 await message.answer(label, reply_markup=markup)
 
     @result.message(Command("my"))
-    @result.message(F.text == "Мои мероприятия")
+    @result.message(F.text == MY_EVENTS)
     async def my_events(message: Message):
         await show_my(message, message.from_user.id)
 
@@ -348,6 +354,7 @@ def router(settings, factory, sheets, sheet_lock):
             _, number, generation, token, action = callback.data.split(":")
             number, generation, token = int(number), int(generation), int(token)
             confirmation = None
+            confirmed_text = None
             if action in {"ask", "view", "confirm", "decline"}:
                 with transaction(factory) as session:
                     row = session.get(Registration, number)
@@ -361,12 +368,15 @@ def router(settings, factory, sheets, sheet_lock):
                             raise ValueError("Подтверждение недоступно")
                         row.response, row.responded_at = "Приду", now()
                         record(session, row, "confirmed")
+                        confirmed_text = f"✅ Участие в мероприятии «{event.title}» подтверждено."
                     elif action in {"ask", "decline"}:
                         confirmation = buttons(row, [("Да, отменить", "cancel"), ("Оставить регистрацию", "view")])
             else:
                 act(factory, number, callback.from_user.id, generation, token, action)
             await callback.answer()
-            if confirmation:
+            if confirmed_text is not None:
+                await edit_card(callback.message, confirmed_text)
+            elif confirmation:
                 await edit_card(callback.message, "Отменить регистрацию?", confirmation)
             else:
                 await show_my(callback.message, callback.from_user.id,

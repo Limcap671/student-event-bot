@@ -53,9 +53,11 @@ async def send_one(bot, factory, zone: str):
         date = utc(event.starts_at).astimezone(ZoneInfo(zone)).strftime("%d.%m.%Y %H:%M")
         text = f"Придёшь на мероприятие «{event.title}»?\nНачало: {date} ({zone}).\nУправление участием до начала: /my."
     error, delay, blocked = None, None, False
+    flood_wait = False
     try:
         await bot.send_message(chat_id, text, reply_markup=keyboard(row_id, generation, token))
     except TelegramRetryAfter as exc:
+        flood_wait = True
         delay, error = max(1, exc.retry_after), "Ограничение Telegram; повтор запланирован"
     except TelegramForbiddenError:
         blocked, error = True, "Бот заблокирован или чат недоступен"
@@ -72,7 +74,7 @@ async def send_one(bot, factory, zone: str):
             row.last_sent_at = now()
             row.sends += 1
         dirty(session)
-    if delay and delay != 300:
+    if flood_wait:
         # Respect Telegram's global flood-wait, not just this recipient's retry.
         await asyncio.sleep(delay)
 

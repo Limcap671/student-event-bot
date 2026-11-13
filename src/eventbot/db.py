@@ -65,6 +65,15 @@ class Registration(Base):
     manual_notified: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class OrganizerAlert(Base):
+    __tablename__ = "organizer_alerts"
+    registration_id: Mapped[int] = mapped_column(ForeignKey("registrations.id"), primary_key=True)
+    generation: Mapped[int] = mapped_column(primary_key=True)
+    admin_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    delivered: Mapped[bool] = mapped_column(default=False)
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class History(Base):
     __tablename__ = "registration_history"
     id: Mapped[int] = mapped_column(primary_key=True)

@@ -17,7 +17,7 @@ T = datetime(2026, 11, 10, 9, tzinfo=timezone.utc)  # noon Moscow
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    for module in ("eventbot.registration", "eventbot.reserve_delivery", "eventbot.db", "eventbot.importer"):
+    for module in ("eventbot.registration", "eventbot.reserve_delivery", "eventbot.db", "eventbot.importer", "eventbot.main"):
         monkeypatch.setattr(module + ".now", lambda: T, raising=False)
     url = f"sqlite:///{tmp_path / 'queue.db'}"
     factory = database(url)
@@ -134,11 +134,17 @@ def test_restart_delayed_and_send_failure(setup,monkeypatch):
     client.send_message.side_effect=RuntimeError("offline")
     asyncio.run(cycle(client,f,{999}))
     with f() as s:
-        assert s.get(Registration,b).status == "expired"
+        assert s.get(Registration,b).status == "waiting"
+        assert s.get(Registration,b).response is None
     client.send_message.side_effect=None
+    f=database(url)
+    asyncio.run(cycle(client,f,{999}))
+    assert client.send_message.await_count == 1
+    monkeypatch.setattr("eventbot.reserve_delivery.now",lambda:morning+timedelta(minutes=5))
     asyncio.run(cycle(client,f,{999}))
     with f() as s:
-        assert s.get(Registration,c).status == "offered"
+        assert s.get(Registration,b).status == "offered"
+        assert s.get(Registration,c).status == "waiting"
 
 
 def test_multiple_free_places_and_priority(setup):
@@ -176,6 +182,62 @@ def test_manual_alert_and_closed_registration(setup):
     assert client.send_message.call_args.args[0] == 999
 
 
+def test_manual_partial_failure_survives_restart(setup, monkeypatch):
+    f, url = setup
+    a, b = add(f, 1), add(f, 2)
+    action(f, b, "join")
+    action(f, a, "cancel")
+    with transaction(f) as session:
+        session.get(Event, 1).starts_at = T + timedelta(hours=5)
+    client = bot()
+    client.send_message.side_effect = [RuntimeError("offline"), None, None]
+    for _ in range(3):
+        asyncio.run(cycle(client, database(url), {111, 222}))
+    assert [call.args[0] for call in client.send_message.await_args_list] == [111, 222]
+    monkeypatch.setattr("eventbot.reserve_delivery.now", lambda: T + timedelta(minutes=5))
+    asyncio.run(cycle(client, database(url), {111, 222}))
+    assert [call.args[0] for call in client.send_message.await_args_list] == [111, 222, 111]
+
+
+def test_pending_retry_after_restart(setup, monkeypatch):
+    f, url = setup
+    add(f, 1)
+    pending = add(f, 2)
+    client = bot()
+    client.send_message.side_effect = [RuntimeError("offline"), None]
+    asyncio.run(cycle(client, f, {999}))
+    with f() as session:
+        assert not session.get(Registration, pending).notified
+    asyncio.run(cycle(client, database(url), {999}))
+    assert client.send_message.await_count == 1
+    monkeypatch.setattr("eventbot.reserve_delivery.now", lambda: T + timedelta(minutes=5))
+    asyncio.run(cycle(client, database(url), {999}))
+    with f() as session:
+        assert session.get(Registration, pending).notified
+
+
+def test_forbidden_offer_releases_seat_without_student_response(setup):
+    from aiogram.exceptions import TelegramForbiddenError
+    from aiogram.methods import SendMessage
+
+    factory, _ = setup
+    main, first, second = [add(factory, n) for n in (1, 2, 3)]
+    action(factory, first, "join")
+    action(factory, second, "join")
+    action(factory, main, "cancel")
+    client = bot()
+    client.send_message.side_effect = TelegramForbiddenError(
+        method=SendMessage(chat_id=2, text="test"), message="blocked")
+    asyncio.run(cycle(client, factory, {999}))
+    client.send_message.side_effect = None
+    asyncio.run(cycle(client, factory, {999}))
+    with factory() as session:
+        failed = session.get(Registration, first)
+        assert failed.status == "expired" and failed.blocked
+        assert failed.response is None and failed.responded_at is None
+        assert session.get(Registration, second).status == "offered"
+
+
 def test_duplicate_buttons_and_cancel_before_reminder(setup):
     from eventbot.delivery import due
     f,_=setup
@@ -208,7 +270,8 @@ def test_interrupted_offer_releases_lease(setup,monkeypatch):
         r.status,r.reserved_at="reserved",T-timedelta(minutes=6)
     asyncio.run(cycle(bot(),database(url),{999}))
     with f() as s:
-        assert s.get(Registration,b).status == "expired"
+        assert s.get(Registration,b).status == "offered"
+        assert s.get(Registration,b).offer_token > 0
         assert "send_interrupted" in list(s.scalars(select(History.action)))
 
 
@@ -260,6 +323,7 @@ def test_reminder_buttons_after_reregistration(setup):
         assert s.get(Registration,a).response == "Приду"
     callback.message.answer.assert_not_called()
     assert callback.message.edit_text.call_args.kwargs["reply_markup"] is None
+    assert callback.message.edit_text.call_args.args[0] == "✅ Участие в мероприятии «Встреча» подтверждено."
 
 
 def test_seat_actions_edit_one_card_instead_of_sending_duplicates(setup):
@@ -274,8 +338,16 @@ def test_seat_actions_edit_one_card_instead_of_sending_duplicates(setup):
     callback=SimpleNamespace(data=prefix+"confirm",from_user=SimpleNamespace(id=1),answer=AsyncMock(),
         message=SimpleNamespace(answer=AsyncMock(),edit_text=AsyncMock()))
     asyncio.run(handler(callback))
-    assert "Участие подтверждено" in callback.message.edit_text.call_args.args[0]
-    labels=[b.text for line in callback.message.edit_text.call_args.kwargs["reply_markup"].inline_keyboard for b in line]
+    with f() as s:
+        title=s.get(Event,1).title
+        assert s.get(Registration,a).response == "Приду"
+    assert callback.message.edit_text.call_args.args[0] == f"✅ Участие в мероприятии «{title}» подтверждено."
+    assert callback.message.edit_text.call_args.kwargs["reply_markup"] is None
+    my_handler=next(h.callback for h in handlers.message.handlers if h.callback.__name__ == "my_events")
+    message=SimpleNamespace(from_user=SimpleNamespace(id=1),answer=AsyncMock())
+    asyncio.run(my_handler(message))
+    labels=[b.text for line in message.answer.call_args.kwargs["reply_markup"].inline_keyboard for b in line]
+    assert any("Отменить" in label for label in labels)
     assert not any("Подтвердить" in label for label in labels)
     callback.data=prefix+"ask"
     asyncio.run(handler(callback))
@@ -284,3 +356,23 @@ def test_seat_actions_edit_one_card_instead_of_sending_duplicates(setup):
     asyncio.run(handler(callback))
     assert "Регистрация отменена" in callback.message.edit_text.call_args.args[0]
     callback.message.answer.assert_not_called()
+
+
+def test_start_menu_button_opens_registrations(setup):
+    from eventbot.main import router
+
+    factory, _ = setup
+    add(factory, 1)
+    handlers = router(SimpleNamespace(admins=set()), factory, None, None).message.handlers
+    start = next(h.callback for h in handlers if h.callback.__name__ == "start")
+    message = SimpleNamespace(from_user=SimpleNamespace(id=1, username="student1"), answer=AsyncMock())
+    asyncio.run(start(message))
+    menu = message.answer.await_args.kwargs["reply_markup"]
+    assert menu.is_persistent
+    message.text = menu.keyboard[0][0].text
+    assert message.text == "Мои мероприятия"
+    button_handler = next(h for h in handlers if h.callback.__name__ == "my_events")
+    matched, _ = asyncio.run(button_handler.check(message))
+    assert matched
+    asyncio.run(button_handler.callback(message))
+    assert "Встреча" in message.answer.await_args.args[0]

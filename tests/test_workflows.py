@@ -225,6 +225,51 @@ def test_sheets_failure_does_not_mark_synced_and_raw_is_used(factory):
         assert revision.value == revision.synced
 
 
+def test_sheet_refreshes_at_start_without_database_write(factory, monkeypatch):
+    import_rows(factory, 1, [row()])
+    sheets = Sheets(SimpleNamespace(timezone="Europe/Moscow", google_sheet_name="Bot", google_spreadsheet_id="fake"))
+    sheets.client = Mock()
+    api = sheets.client.spreadsheets.return_value
+    api.get.return_value.execute.return_value = {"sheets": [{"properties": {
+        "sheetId": 0, "title": "Bot", "gridProperties": {"rowCount": 100, "columnCount": 26}}}]}
+    assert sheets.sync(factory)
+    assert not sheets.sync(factory)
+    timestamp = sheets.next_start
+    for module in ("eventbot.sheets", "eventbot.registration"):
+        monkeypatch.setattr(module + ".now", lambda: timestamp)
+    assert sheets.sync(factory)
+    assert api.values.return_value.update.call_args.kwargs["body"]["values"][1][-1] == "Мероприятие завершено"
+    assert not sheets.sync(factory)
+
+
+@pytest.mark.parametrize("seconds", [1, 299, 300, 301])
+def test_global_flood_wait(factory, monkeypatch, seconds):
+    from aiogram.exceptions import TelegramRetryAfter
+    from aiogram.methods import SendMessage
+    import_rows(factory, 1, [row()])
+    connect(factory, 123, "student")
+    sleep = AsyncMock()
+    monkeypatch.setattr("eventbot.delivery.asyncio.sleep", sleep)
+    error = TelegramRetryAfter(method=SendMessage(chat_id=123, text="test"), message="wait", retry_after=seconds)
+    asyncio.run(send_one(SimpleNamespace(send_message=AsyncMock(side_effect=error)), factory, "Europe/Moscow"))
+    sleep.assert_awaited_once_with(seconds)
+    with factory() as session:
+        registration = session.scalar(select(Registration))
+        assert registration.sends == 0 and registration.next_attempt_at is not None
+
+
+def test_import_uses_first_sheet_when_another_is_active():
+    book = Workbook()
+    headers = ("ID", "Username", "Имя", "Группа")
+    for sheet, handle in [(book.active, "first_student"), (book.create_sheet(), "other_student")]:
+        sheet.append(headers)
+        sheet.append(["1", handle, "Имя", "101"])
+    book.active = 1
+    output = BytesIO()
+    book.save(output)
+    assert [r.username for r in parse_xlsx(output.getvalue(), headers)] == ["first_student"]
+
+
 def test_changes_during_sync_remain_pending(factory):
     sheets = Sheets(SimpleNamespace(timezone="Europe/Moscow", google_sheet_name="Bot", google_spreadsheet_id="fake"))
     sheets.client = Mock()
