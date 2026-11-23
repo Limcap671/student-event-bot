@@ -146,7 +146,7 @@ def workbook_bytes(rows):
     return stream.getvalue()
 
 
-COLUMNS = ("ID ответа", "Telegram", "ФИО", "Группа")
+COLUMNS = ("ID", "Telegram", "ФИО", "Группа")
 
 
 def test_parser_normalizes_username_and_rejects_duplicates():

@@ -12,7 +12,6 @@ class Settings(BaseSettings):
     google_spreadsheet_id: str
     google_sheet_name: str = "Bot"
     google_credentials_file: str = "secrets/google-service-account.json"
-    import_id_column: str = "ID ответа"
     import_username_column: str = "Telegram"
     import_name_column: str = "ФИО"
     import_group_column: str = "Группа"

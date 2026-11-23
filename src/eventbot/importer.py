@@ -80,13 +80,13 @@ def parse_xlsx(content: bytes, columns: tuple[str, str, str, str], vk_column: st
             try:
                 handle = username(handle)
                 if not source or not name:
-                    raise ValueError("не заполнен ID ответа или ФИО")
+                    raise ValueError("не заполнен ID или ФИО")
                 if len(source) > 100 or len(name) > 250 or len(group) > 100:
                     raise ValueError("слишком длинное значение")
                 if vk_url is not None and len(vk_url) > 2048:
                     raise ValueError("ссылка VK длиннее 2048 символов")
                 if source in seen:
-                    raise ValueError("повторяется ID ответа")
+                    raise ValueError("повторяется ID")
             except ValueError as error:
                 raise ValueError(f"Строка {number}: {error}") from error
             seen.add(source)
@@ -129,7 +129,7 @@ def import_rows(factory, event_id: int, rows: list[Row]) -> tuple[int, int, int]
                 duplicate = session.scalar(select(Registration).where(
                     Registration.event_id == event_id, Registration.username == data.username))
                 if duplicate:
-                    raise ValueError("Повторная регистрация одного username: используйте прежний ID ответа")
+                    raise ValueError("Повторная регистрация одного username: используйте прежний ID")
                 from .db import now, utc
                 if not event.registration_open or utc(event.starts_at) <= now():
                     raise ValueError("Регистрация на мероприятие закрыта")

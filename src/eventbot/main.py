@@ -209,7 +209,7 @@ def router(settings, factory, sheets, sheet_lock):
                 raise ValueError("Максимальный размер файла — 5 МБ")
             stream = BytesIO()
             await message.bot.download(doc, destination=stream)
-            columns = (settings.import_id_column, settings.import_username_column,
+            columns = ("ID", settings.import_username_column,
                        settings.import_name_column, settings.import_group_column)
             rows = await asyncio.to_thread(parse_xlsx, stream.getvalue(), columns, settings.import_vk_column)
             added, updated, linked = import_rows(factory, event_id, rows)
