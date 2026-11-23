@@ -1,4 +1,5 @@
 from zoneinfo import ZoneInfo
+from secrets import randbelow
 
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
@@ -6,6 +7,7 @@ from sqlalchemy import select
 
 from .db import Event, Registration, Revision, now, utc
 from .registration import status
+from .rooms import HEADERS as ROOM_HEADERS
 
 HEADERS = ["ID мероприятия", "Мероприятие", "Начало", "ID ответа формы", "ФИО", "Группа",
            "Username", "Telegram ID", "Привязка", "Ответ", "Дата ответа", "Последняя отправка",
@@ -19,7 +21,38 @@ class Sheets:
         self.initialized = False
         self.next_start = None
 
+    def spreadsheets(self):
+        if self.client is None:
+            credentials = Credentials.from_service_account_file(
+                self.settings.google_credentials_file,
+                scopes=["https://www.googleapis.com/auth/spreadsheets"])
+            self.client = build("sheets", "v4", credentials=credentials, cache_discovery=False)
+        return self.client.spreadsheets()
+
+    def room_rows(self):
+        title = "Распределение"
+        if self.settings.google_sheet_name.casefold() == title.casefold():
+            raise ValueError("Выберите отдельное имя для автоматически формируемого листа.")
+        api = self.spreadsheets()
+        book = self.settings.google_spreadsheet_id
+        sheets = api.get(spreadsheetId=book, fields="sheets(properties(title))").execute(num_retries=2)
+        if not any(s["properties"]["title"] == title for s in sheets["sheets"]):
+            ident = randbelow(2**30)
+            api.batchUpdate(spreadsheetId=book, body={"requests": [
+                {"addSheet": {"properties": {"sheetId": ident, "title": title}}},
+                {"updateCells": {"start": {"sheetId": ident, "rowIndex": 0, "columnIndex": 0},
+                    "rows": [{"values": [{"userEnteredValue": {"stringValue": h}} for h in ROOM_HEADERS]}],
+                    "fields": "userEnteredValue"}},
+                {"repeatCell": {"range": {"sheetId": ident, "startRowIndex": 1, "endColumnIndex": 4},
+                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "TEXT"}}},
+                    "fields": "userEnteredFormat.numberFormat"}}
+            ]}).execute()
+        return api.values().get(spreadsheetId=book, range="'Распределение'!A:D",
+                                valueRenderOption="FORMATTED_VALUE").execute(num_retries=2).get("values", [])
+
     def sync(self, factory, force=False) -> bool:
+        if self.settings.google_sheet_name.casefold() == "распределение":
+            raise ValueError("Лист «Распределение» зарезервирован для ручных изменений.")
         with factory() as session:
             revision = session.get(Revision, 1)
             version = revision.value
@@ -44,11 +77,7 @@ class Sheets:
                                "Подключён" if row.telegram_id else "Не подключён", row.response or "Нет ответа",
                                date(row.responded_at), date(row.last_sent_at), max(0, row.sends - 1),
                                row.delivery_error or "", row.vk_url or "", status(session, row, event)])
-        if self.client is None:
-            credentials = Credentials.from_service_account_file(
-                self.settings.google_credentials_file,
-                scopes=["https://www.googleapis.com/auth/spreadsheets"])
-            self.client = build("sheets", "v4", credentials=credentials, cache_discovery=False)
+        self.spreadsheets()
         metadata = self.client.spreadsheets().get(
             spreadsheetId=self.settings.google_spreadsheet_id,
             fields="sheets(properties(sheetId,title,gridProperties))",

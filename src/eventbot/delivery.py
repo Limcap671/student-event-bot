@@ -85,6 +85,8 @@ async def delivery_loop(bot, factory, settings):
             from .reserve_delivery import cycle
             await cycle(bot, factory, settings.admins)
             await send_one(bot, factory, settings.timezone)
+            from .rooms import deliver
+            await deliver(bot, factory, settings.timezone)
         except Exception as exc:
             log.error("Delivery cycle failed (%s)", type(exc).__name__)
         await asyncio.sleep(1)

@@ -65,6 +65,25 @@ class Registration(Base):
     manual_notified: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class RoomPlan(Base):
+    __tablename__ = "room_plans"
+    event_id: Mapped[int] = mapped_column(ForeignKey("events.id"), primary_key=True)
+    choices: Mapped[str] = mapped_column(String(160))
+    preview: Mapped[str | None] = mapped_column(String(32))
+
+
+class RoomAssignment(Base):
+    __tablename__ = "room_assignments"
+    registration_id: Mapped[int] = mapped_column(ForeignKey("registrations.id"), primary_key=True)
+    generation: Mapped[int] = mapped_column(primary_key=True)
+    draft: Mapped[str | None] = mapped_column(String(32))
+    published: Mapped[str | None] = mapped_column(String(32))
+    version: Mapped[int] = mapped_column(default=0)
+    sent_version: Mapped[int] = mapped_column(default=0)
+    last_room: Mapped[str | None] = mapped_column(String(32))
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class OrganizerAlert(Base):
     __tablename__ = "organizer_alerts"
     registration_id: Mapped[int] = mapped_column(ForeignKey("registrations.id"), primary_key=True)

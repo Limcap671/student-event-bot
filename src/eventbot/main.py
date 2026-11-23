@@ -9,7 +9,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ChatType
 from aiogram.filters import Command, CommandStart
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, KeyboardButton, Message, ReplyKeyboardMarkup
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup
 from sqlalchemy import func, select
 
 from .config import Settings
@@ -19,6 +19,8 @@ from .importer import MAX_BYTES, connect, import_rows, parse_xlsx, username
 from .sheets import Sheets
 from .registration import transaction, status, act, expire, cancel, available, record
 from .reserve_delivery import buttons
+from . import rooms
+from .db import RoomPlan
 
 HELP = """Команды организатора:
 /event Название | 2026-12-20T18:00 | @организатор | 3 | 24 | 2 | 30
@@ -32,6 +34,9 @@ HELP = """Команды организатора:
 /disable ID — приостановить рассылку
 /status ID — статистика
 /sync — обновить Google Таблицу
+/rooms ID [А Б В Г] — аудитории и статистика
+/rooms_sync ID — проверить лист «Распределение»
+/rooms_publish ID КОД — опубликовать проверенный черновик
 /capacity ID ЛИМИТ — установить вместимость (0 — без лимита)
 /reminders ID ДНИ ЧАСЫ ПОВТОРЫ — изменить сроки и число напоминаний
 /reminders ID — посмотреть текущие настройки (например: /reminders 1 3 24 2)
@@ -307,9 +312,15 @@ def router(settings, factory, sheets, sheet_lock):
                 label = f"«{event.title}»\n{status(session, row, event)}"
                 if row.id == reserve_joined and row.status == "waiting":
                     label += "\n\n" + RESERVE_HELP
-                if row.status == "pending":
+                if row.status == "pending" and utc(event.starts_at) > now():
                     label += f"\nВ резерве сейчас: {count}"
-                cards.append((label, buttons(row, choices) if choices else None))
+                markup = buttons(row, choices) if choices else None
+                room = rooms.visible(session, row)
+                if room:
+                    label += f"\n📍 Ваша аудитория: {room}"
+                    lines = markup.inline_keyboard if markup else []
+                    markup = InlineKeyboardMarkup(inline_keyboard=[*lines, [rooms.help_button(row)]])
+                cards.append((label, markup))
         if not cards:
             await message.answer("Пока нет мероприятий. После заполнения формы нажми /start.")
         for label, markup in cards:
@@ -429,6 +440,69 @@ def router(settings, factory, sheets, sheet_lock):
             await answer_long(message, text)
         except (ValueError, IndexError) as exc:
             await message.answer(f"{exc}\n{usage}" if str(exc) != usage else usage)
+
+    @result.callback_query(F.data.startswith("room:"))
+    async def room_help(callback: CallbackQuery):
+        try:
+            _, rid, generation = callback.data.split(":")
+            with factory() as session:
+                row = session.get(Registration, int(rid))
+                if (not row or row.telegram_id != callback.from_user.id or
+                        row.generation != int(generation) or not rooms.visible(session, row)):
+                    raise ValueError()
+                organizer = session.get(Event, row.event_id).organizer
+        except (ValueError, TypeError):
+            await callback.answer("Открой «Мои мероприятия» для актуальной информации.", show_alert=True)
+            return
+        await callback.answer()
+        await callback.message.answer(f"📍 Не знаешь, как дойти до аудитории?\n\nНапиши @{organizer}")
+
+    @result.message(Command("rooms", "rooms_sync", "rooms_publish"))
+    async def room_admin(message: Message):
+        if not admin(message):
+            return
+        try:
+            command, raw_id, *args = message.text.split()
+            command = command.split("@")[0]
+            event_id = int(raw_id)
+        except ValueError:
+            await message.answer("Укажите ID мероприятия, например /rooms 1.")
+            return
+        try:
+            with transaction(factory) as session:
+                rooms.event_for_edit(session, event_id)
+                if command == "/rooms" and args:
+                    rooms.configure(session, event_id, args)
+                    session.flush()
+                plan = session.get(RoomPlan, event_id)
+                if plan is None:
+                    raise ValueError(f"Задайте четыре аудитории: /rooms {event_id} 301 302 303 304")
+                if command == "/rooms":
+                    text = "Аудитории: " + plan.choices.replace("|", ", ") + "\n" + rooms.stats(session, event_id)
+                elif command == "/rooms_publish":
+                    if len(args) != 1:
+                        raise ValueError("Используйте команду с кодом из результата /rooms_sync.")
+                    rooms.publish(session, plan, args[0])
+                    text = "Распределение опубликовано."
+                else:
+                    if args:
+                        raise ValueError(f"Формат: /rooms_sync {event_id}")
+                    plan.preview = None
+            if command == "/rooms_sync":
+                async with sheet_lock:
+                    values = await asyncio.to_thread(sheets.room_rows)
+                with transaction(factory) as session:
+                    rooms.event_for_edit(session, event_id)
+                    plan = session.get(RoomPlan, event_id)
+                    rooms.stage(session, plan, values)
+                    text = (rooms.stats(session, event_id) + "\nОшибок: 0. Проверьте назначения, включая повторные регистрации."
+                            f"\nДля публикации: /rooms_publish {event_id} {plan.preview}")
+            await message.answer(text)
+        except ValueError as exc:
+            await message.answer(str(exc))
+        except Exception as exc:
+            logging.getLogger(__name__).error("Room administration failed (%s)", type(exc).__name__)
+            await message.answer("Не удалось обработать распределение. Проверьте доступ к таблице и БД.")
 
     return result
 
