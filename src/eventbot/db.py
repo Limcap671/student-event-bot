@@ -96,7 +96,7 @@ def dirty(session) -> None:
 
 
 def database(url: str):
-    engine = create_engine(url, pool_pre_ping=True)
+    engine = create_engine(url, pool_pre_ping=True, hide_parameters=True)
     with engine.begin() as connection:
         # Serialize the additive upgrade if deployments briefly overlap.
         if connection.dialect.name == "postgresql":

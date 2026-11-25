@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from contextlib import suppress
+import os
 from datetime import datetime
 from io import BytesIO
 from zoneinfo import ZoneInfo
@@ -13,6 +13,8 @@ from aiogram.types import CallbackQuery, KeyboardButton, Message, ReplyKeyboardM
 from sqlalchemy import func, select
 
 from .config import Settings
+from .diagnostics import Incident, configure, diagnostic, retry_database
+from sqlalchemy.exc import SQLAlchemyError
 from .db import Event, Registration, database, dirty, now, utc
 from .delivery import ANSWERS, worker
 from .importer import MAX_BYTES, connect, import_rows, parse_xlsx, username
@@ -217,7 +219,7 @@ def router(settings, factory, sheets, sheet_lock):
         except ValueError as error:
             await message.answer(f"Импорт отменён: {error}")
         except Exception as error:
-            logging.getLogger(__name__).error("Import failed (%s)", type(error).__name__)
+            logging.getLogger(__name__).error("Import failed %s", diagnostic(error))
             await message.answer("Ошибка импорта. Проверьте файл и доступность базы; повторная загрузка безопасна.")
 
     @result.message(Command("sync"))
@@ -229,7 +231,8 @@ def router(settings, factory, sheets, sheet_lock):
                 await asyncio.to_thread(sheets.sync, factory, True)
             await message.answer("Google Таблица обновлена")
         except Exception as error:
-            logging.getLogger(__name__).error("Manual sync failed (%s)", type(error).__name__)
+            component = "Database" if isinstance(error, SQLAlchemyError) else "Sheets"
+            logging.getLogger(__name__).error("%s manual sync failed %s", component, diagnostic(error))
             await message.answer("Не удалось обновить Google Таблицу. Данные сохранены в базе; повторим автоматически. Проверьте настройки доступа.")
 
     @result.callback_query(F.data.startswith("r:"))
@@ -435,25 +438,34 @@ def router(settings, factory, sheets, sheet_lock):
 
 async def run():
     settings = Settings()
+    configure(settings.log_level)
     settings.check()
-    factory = database(settings.database_url)
+    log = logging.getLogger("eventbot.main")
+    log.info("Bot starting")
+    async def initialize():
+        return await asyncio.to_thread(database, settings.database_url)
+    factory = await retry_database(initialize, Incident(log, "Database connection (startup)"))
     sheets, lock = Sheets(settings), asyncio.Lock()
     dispatcher = Dispatcher()
     dispatcher.include_router(router(settings, factory, sheets, lock))
     async with Bot(settings.bot_token) as bot:
         # Exactly one bot process: DB mutations remain serialized on this event loop.
-        task = asyncio.create_task(worker(bot, factory, sheets, settings, lock))
-        try:
-            await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        async with asyncio.TaskGroup() as group:
+            task = group.create_task(worker(bot, factory, sheets, settings, lock))
+            try:
+                await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
+            finally:
+                task.cancel()
+    log.info("Bot stopped")
 
 
 def main():
-    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    asyncio.run(run())
+    configure(os.getenv("LOG_LEVEL", "INFO"))
+    try:
+        asyncio.run(run())
+    except Exception as exc:
+        logging.getLogger("eventbot.main").critical("Bot stopped after fatal error %s", diagnostic(exc))
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

@@ -131,7 +131,7 @@ def test_restart_delayed_and_send_failure(setup,monkeypatch):
     f=database(url)
     morning=(T+timedelta(days=1)).replace(hour=6)
     monkeypatch.setattr("eventbot.reserve_delivery.now",lambda:morning)
-    client.send_message.side_effect=RuntimeError("offline")
+    client.send_message.side_effect=OSError("offline")
     asyncio.run(cycle(client,f,{999}))
     with f() as s:
         assert s.get(Registration,b).status == "waiting"
@@ -190,7 +190,7 @@ def test_manual_partial_failure_survives_restart(setup, monkeypatch):
     with transaction(f) as session:
         session.get(Event, 1).starts_at = T + timedelta(hours=5)
     client = bot()
-    client.send_message.side_effect = [RuntimeError("offline"), None, None]
+    client.send_message.side_effect = [OSError("offline"), None, None]
     for _ in range(3):
         asyncio.run(cycle(client, database(url), {111, 222}))
     assert [call.args[0] for call in client.send_message.await_args_list] == [111, 222]
@@ -204,7 +204,7 @@ def test_pending_retry_after_restart(setup, monkeypatch):
     add(f, 1)
     pending = add(f, 2)
     client = bot()
-    client.send_message.side_effect = [RuntimeError("offline"), None]
+    client.send_message.side_effect = [OSError("offline"), None]
     asyncio.run(cycle(client, f, {999}))
     with f() as session:
         assert not session.get(Registration, pending).notified
