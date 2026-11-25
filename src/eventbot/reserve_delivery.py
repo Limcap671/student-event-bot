@@ -1,10 +1,12 @@
 import asyncio
+import logging
 from datetime import timedelta
 
 from sqlalchemy import or_, select
-from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from .diagnostics import Incident, diagnostic
 from .db import Event, OrganizerAlert, Registration, now, utc
 from .registration import (transaction, expire, available, offer_time, quiet,
                            record, cancel, MOSCOW)
@@ -15,6 +17,9 @@ BUTTON_EMOJI = {
     "Отменить участие": "❌", "Зарегистрироваться снова": "🔄",
     "Да, отменить": "❌", "Оставить регистрацию": "✅",
 }
+
+log = logging.getLogger(__name__)
+telegram = Incident(log, "Telegram reserve delivery")
 
 
 def buttons(row, choices, token=None):
@@ -84,7 +89,7 @@ async def cycle(bot, factory, admins):
                 f"Ответь до {deadline.astimezone(MOSCOW):%H:%M} (Москва).", reply_markup=markup)
         else:
             await bot.send_message(chat, title, reply_markup=markup)
-    except Exception as exc:
+    except (TelegramAPIError, OSError) as exc:
         delay = max(1, exc.retry_after) if isinstance(exc, TelegramRetryAfter) else 300
         retry_at = now() + timedelta(seconds=delay)
         with transaction(factory) as session:
@@ -105,6 +110,10 @@ async def cycle(bot, factory, admins):
                         row.status, row.reserved_at = "waiting", None
                         row.offer_token += 1
                 record(session, row, "offer_send_failed" if kind == "offer" else "reserve_invitation_failed")
+        terminal = kind != "manual" and isinstance(exc, TelegramForbiddenError)
+        telegram.failed(exc, delay=None if terminal else delay)
+        if terminal:
+            log.warning("Telegram reserve delivery refused kind=%s", kind)
         if isinstance(exc, TelegramRetryAfter):
             await asyncio.sleep(delay)
         return
@@ -131,12 +140,15 @@ async def cycle(bot, factory, admins):
                 OrganizerAlert.delivered.is_(True))))
             row.manual_notified = admins <= sent
             record(session, row, "organizer_notified")
+    telegram.restored()
+    log.info("Telegram reserve notification sent kind=%s", kind)
     if kind == "offer" and delivered:
         try:
             await bot.edit_message_text(chat_id=chat, message_id=delivered.message_id,
                 text="На мероприятии освободилось место!\n\n"
                 f"«{title}»\nТы можешь перейти из резерва в основной список.\n\n"
                 f"Ответь до {deadline.astimezone(MOSCOW):%H:%M} (Москва).", reply_markup=markup)
-        except Exception:
+        except (TelegramAPIError, OSError) as exc:
             # A failed cosmetic update must not revoke an already delivered offer.
-            pass
+
+            log.warning("Telegram offer deadline edit failed %s", diagnostic(exc))

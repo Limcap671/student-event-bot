@@ -12,6 +12,10 @@ HEADERS = ["ID мероприятия", "Мероприятие", "Начало"
            "Напоминаний отправлено", "Ошибка отправки", "Ссылка на VK", "Статус регистрации"]
 
 
+class SheetConfigurationError(ValueError):
+    pass
+
+
 class Sheets:
     def __init__(self, settings):
         self.settings = settings
@@ -56,7 +60,7 @@ class Sheets:
         properties = next((item["properties"] for item in metadata["sheets"]
                            if item["properties"]["title"] == self.settings.google_sheet_name), None)
         if properties is None:
-            raise ValueError("Создайте выделенный лист Google Таблицы с именем GOOGLE_SHEET_NAME")
+            raise SheetConfigurationError("Создайте выделенный лист Google Таблицы с именем GOOGLE_SHEET_NAME")
         grid = properties["gridProperties"]
         if grid["rowCount"] < len(values) or grid["columnCount"] < len(HEADERS):
             self.client.spreadsheets().batchUpdate(

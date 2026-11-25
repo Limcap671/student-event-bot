@@ -6,13 +6,19 @@ from zoneinfo import ZoneInfo
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import select
+from .sheets import SheetConfigurationError
+from googleapiclient.errors import HttpError
+from google.auth.exceptions import GoogleAuthError
+from httplib2 import HttpLib2Error
 
 from .db import Event, Registration, dirty, now, utc
 from .registration import quiet, transaction
+from .diagnostics import Incident, retry_database
 
 ANSWERS = {"yes": "Приду", "late": "Опоздаю", "no": "Не смогу прийти", "unknown": "Пока не знаю"}
 ANSWER_EMOJI = {"yes": "✅", "late": "🕒", "no": "❌", "unknown": "🤔"}
 log = logging.getLogger(__name__)
+telegram = Incident(log, "Telegram reminder delivery")
 
 
 def keyboard(registration_id: int, generation=1, token=0):
@@ -54,14 +60,18 @@ async def send_one(bot, factory, zone: str):
         text = f"Придёшь на мероприятие «{event.title}»?\nНачало: {date} ({zone}).\nУправление участием до начала: /my."
     error, delay, blocked = None, None, False
     flood_wait = False
+    failure = None
     try:
         await bot.send_message(chat_id, text, reply_markup=keyboard(row_id, generation, token))
     except TelegramRetryAfter as exc:
+        failure = exc
         flood_wait = True
         delay, error = max(1, exc.retry_after), "Ограничение Telegram; повтор запланирован"
-    except TelegramForbiddenError:
+    except TelegramForbiddenError as exc:
+        failure = exc
         blocked, error = True, "Бот заблокирован или чат недоступен"
-    except TelegramAPIError:
+    except TelegramAPIError as exc:
+        failure = exc
         delay, error = 300, "Ошибка Telegram; повтор через 5 минут"
     with factory.begin() as session:
         row = session.get(Registration, row_id)
@@ -74,29 +84,43 @@ async def send_one(bot, factory, zone: str):
             row.last_sent_at = now()
             row.sends += 1
         dirty(session)
+    if failure:
+        telegram.failed(failure, delay=delay)
+        if blocked:
+            log.warning("Telegram reminder delivery refused; chat blocked")
+    else:
+        telegram.restored()
+        log.info("Telegram reminder sent")
     if flood_wait:
         # Respect Telegram's global flood-wait, not just this recipient's retry.
         await asyncio.sleep(delay)
 
 
 async def delivery_loop(bot, factory, settings):
+    from .reserve_delivery import cycle
+    db = Incident(log, "Database connection (delivery)")
+    async def tick():
+        await cycle(bot, factory, settings.admins)
+        await send_one(bot, factory, settings.timezone)
     while True:
-        try:
-            from .reserve_delivery import cycle
-            await cycle(bot, factory, settings.admins)
-            await send_one(bot, factory, settings.timezone)
-        except Exception as exc:
-            log.error("Delivery cycle failed (%s)", type(exc).__name__)
+        await retry_database(tick, db)
         await asyncio.sleep(1)
 
 
 async def sync_loop(factory, sheets, sheet_lock):
+    db = Incident(log, "Database connection (Sheets sync)")
+    google = Incident(log, "Google Sheets sync")
+    async def tick():
+        async with sheet_lock:
+            return await asyncio.to_thread(sheets.sync, factory)
     while True:
         try:
-            async with sheet_lock:
-                await asyncio.to_thread(sheets.sync, factory)
-        except Exception as exc:
-            log.error("Sheets sync failed (%s); retry in 30s", type(exc).__name__)
+            uploaded = await retry_database(tick, db)
+        except (HttpError, GoogleAuthError, HttpLib2Error, OSError, SheetConfigurationError) as exc:
+            google.failed(exc, delay=30)
+        else:
+            if uploaded:
+                google.restored()
         await asyncio.sleep(30)
 
 
