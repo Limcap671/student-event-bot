@@ -86,6 +86,8 @@ async def delivery_loop(bot, factory, settings):
             await cycle(bot, factory, settings.admins)
             await send_one(bot, factory, settings.timezone)
             from .rooms import deliver
+            from . import final_reminders
+            await final_reminders.deliver(bot, factory, settings.timezone)
             await deliver(bot, factory, settings.timezone)
         except Exception as exc:
             log.error("Delivery cycle failed (%s)", type(exc).__name__)

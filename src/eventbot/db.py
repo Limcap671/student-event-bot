@@ -65,6 +65,19 @@ class Registration(Base):
     manual_notified: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class FinalSchedule(Base):
+    __tablename__ = "final_schedules"
+    event_id: Mapped[int] = mapped_column(ForeignKey("events.id"), primary_key=True)
+    send_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FinalDelivery(Base):
+    __tablename__ = "final_deliveries"
+    registration_id: Mapped[int] = mapped_column(ForeignKey("registrations.id"), primary_key=True)
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class RoomPlan(Base):
     __tablename__ = "room_plans"
     event_id: Mapped[int] = mapped_column(ForeignKey("events.id"), primary_key=True)

@@ -20,6 +20,7 @@ from .sheets import Sheets
 from .registration import transaction, status, act, expire, cancel, available, record
 from .reserve_delivery import buttons
 from . import rooms
+from . import final_reminders
 from .db import RoomPlan
 
 HELP = """Команды организатора:
@@ -35,6 +36,7 @@ HELP = """Команды организатора:
 /status ID — статистика
 /sync — обновить Google Таблицу
 /rooms ID [А Б В Г] — аудитории и статистика
+/final ID [ГГГГ-ММ-ДДTЧЧ:ММ | off] — посмотреть, назначить или отключить финальное напоминание (Москва)
 /rooms_sync ID — проверить лист «Распределение»
 /rooms_publish ID КОД — опубликовать проверенный черновик
 /capacity ID ЛИМИТ — установить вместимость (0 — без лимита)
@@ -318,6 +320,7 @@ def router(settings, factory, sheets, sheet_lock):
                 room = rooms.visible(session, row)
                 if room:
                     label += f"\n📍 Ваша аудитория: {room}"
+                if room or final_reminders.has_final(session, row):
                     lines = markup.inline_keyboard if markup else []
                     markup = InlineKeyboardMarkup(inline_keyboard=[*lines, [rooms.help_button(row)]])
                 cards.append((label, markup))
@@ -448,7 +451,8 @@ def router(settings, factory, sheets, sheet_lock):
             with factory() as session:
                 row = session.get(Registration, int(rid))
                 if (not row or row.telegram_id != callback.from_user.id or
-                        row.generation != int(generation) or not rooms.visible(session, row)):
+                        row.generation != int(generation) or not (
+                            rooms.visible(session, row) or final_reminders.has_final(session, row))):
                     raise ValueError()
                 organizer = session.get(Event, row.event_id).organizer
         except (ValueError, TypeError):
@@ -456,6 +460,30 @@ def router(settings, factory, sheets, sheet_lock):
             return
         await callback.answer()
         await callback.message.answer(f"📍 Не знаешь, как дойти до аудитории?\n\nНапиши @{organizer}")
+
+    @result.message(Command("final"))
+    async def final_schedule(message: Message):
+        if not admin(message):
+            return
+        args = message.text.split()[1:]
+        try:
+            if len(args) not in (1, 2):
+                raise ValueError()
+            with transaction(factory) as session:
+                event = rooms.event_for_edit(session, int(args[0]))
+                plan = final_reminders.schedule_for(session, event)
+                if len(args) == 2:
+                    when = None
+                    if args[1].lower() != "off":
+                        when = datetime.strptime(args[1], "%Y-%m-%dT%H:%M").replace(tzinfo=final_reminders.MOSCOW)
+                        if when >= utc(event.starts_at):
+                            raise ValueError()
+                    plan.send_at = utc(when) if when else None
+                when = plan.send_at
+                label = utc(when).astimezone(final_reminders.MOSCOW).strftime("%d.%m.%Y %H:%M МСК") if when else "выключено"
+            await message.answer(f"Финальное напоминание «{event.title}» — {label}")
+        except (ValueError, OverflowError):
+            await message.answer("Укажите ID будущего мероприятия и время до его начала. Пример: /final 3 2026-12-03T18:00")
 
     @result.message(Command("rooms", "rooms_sync", "rooms_publish"))
     async def room_admin(message: Message):
