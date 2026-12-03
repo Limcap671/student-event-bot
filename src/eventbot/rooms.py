@@ -142,7 +142,7 @@ async def deliver(bot, factory, zone):
         chat = row.telegram_id
         title = escape(event.title)
         date = utc(event.starts_at).astimezone(ZoneInfo(zone))
-        when = f"Дата: {date.day} {MONTHS[date.month-1]} {date.year} года\nВремя: {date:%H:%M}"
+        when = f"Дата: {date.day} {MONTHS[date.month-1]} {date.year} года\nВремя начала: {date:%H:%M}"
         markup = InlineKeyboardMarkup(inline_keyboard=[[help_button(row)]]) if room else None
         if room is None:
             text = f"Назначение аудитории снято.\n\nМероприятие: {title}"
