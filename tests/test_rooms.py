@@ -60,23 +60,6 @@ def send(f, client):
     asyncio.run(rooms.deliver(client, f, "Europe/Moscow"))
 
 
-@pytest.mark.parametrize("title,expected", [("Эскиз", True), ("Другое мероприятие", False)])
-def test_dress_code_in_initial_room_notice(env, title, expected):
-    factory, _, rid = env
-    start = T + timedelta(days=1, minutes=17)
-    with transaction(factory) as session:
-        event = session.get(Event, 1)
-        event.title, event.starts_at = title, start
-    confirm(factory, rid)
-    assign(factory, "303")
-    client = bot()
-    send(factory, client)
-    text = client.send_message.await_args.args[1]
-    assert ("делового стиля одежды" in text) is expected
-    assert ("подойдите к аудитории 303 немного заранее" in text) is expected
-    assert ("чтобы к 12:17" in text) is expected
-
-
 @pytest.mark.parametrize("answer", ["Приду", "Опоздаю"])
 @pytest.mark.parametrize("confirmed_first", [True, False])
 def test_confirmation_order(env, answer, confirmed_first):
@@ -278,3 +261,34 @@ def test_failed_sync_invalidates_publish_code(env):
     confirm(f, rid)
     with f() as s:
         assert rooms.visible(s, s.get(Registration, rid)) is None
+
+
+@pytest.mark.parametrize("answer", ["Приду", "Опоздаю"])
+@pytest.mark.parametrize("has_room", [True, False])
+def test_mandatory_eskiz_briefing(env, monkeypatch, answer, has_room):
+    from eventbot import final_notice
+    f, url, rid = env
+    monkeypatch.setattr(final_notice, "ESKIZ_EVENT_ID", 1)
+    monkeypatch.setattr(final_notice, "now", lambda: T)
+    with transaction(f) as s:
+        s.get(Event, 1).title = "Эскиз"
+    client = bot()
+    def tick(factory):
+        asyncio.run(final_notice.deliver_final(client, factory, "Europe/Moscow"))
+    tick(f)
+    client.send_message.assert_not_called()
+    confirm(f, rid, answer)
+    if has_room:
+        assign(f, "303")
+        send(f, bot())  # previous room delivery must not suppress the briefing
+    client.send_message.side_effect = [TimeoutError(), None]
+    tick(f)
+    tick(database(url))
+    assert client.send_message.await_count == 1
+    monkeypatch.setattr(final_notice, "now", lambda: T + timedelta(minutes=5))
+    tick(database(url))
+    text = client.send_message.await_args.args[1]
+    assert "делового стиля одежды" in text
+    assert ("к аудитории 303" if has_room else "к своей аудитории") in text
+    tick(database(url))
+    assert client.send_message.await_count == 2
