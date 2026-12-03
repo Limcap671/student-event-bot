@@ -60,6 +60,23 @@ def send(f, client):
     asyncio.run(rooms.deliver(client, f, "Europe/Moscow"))
 
 
+@pytest.mark.parametrize("title,expected", [("Эскиз", True), ("Другое мероприятие", False)])
+def test_dress_code_in_initial_room_notice(env, title, expected):
+    factory, _, rid = env
+    start = T + timedelta(days=1, minutes=17)
+    with transaction(factory) as session:
+        event = session.get(Event, 1)
+        event.title, event.starts_at = title, start
+    confirm(factory, rid)
+    assign(factory, "303")
+    client = bot()
+    send(factory, client)
+    text = client.send_message.await_args.args[1]
+    assert ("делового стиля одежды" in text) is expected
+    assert ("подойдите к аудитории 303 немного заранее" in text) is expected
+    assert ("чтобы к 12:17" in text) is expected
+
+
 @pytest.mark.parametrize("answer", ["Приду", "Опоздаю"])
 @pytest.mark.parametrize("confirmed_first", [True, False])
 def test_confirmation_order(env, answer, confirmed_first):

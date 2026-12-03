@@ -142,7 +142,7 @@ async def deliver(bot, factory, zone):
         chat = row.telegram_id
         title = escape(event.title)
         date = utc(event.starts_at).astimezone(ZoneInfo(zone))
-        when = f"Дата: {date.day} {MONTHS[date.month-1]} {date.year} года\nВремя: {date:%H:%M}"
+        when = f"Дата: {date.day} {MONTHS[date.month-1]} {date.year} года\nВремя начала: {date:%H:%M}"
         markup = InlineKeyboardMarkup(inline_keyboard=[[help_button(row)]]) if room else None
         if room is None:
             text = f"Назначение аудитории снято.\n\nМероприятие: {title}"
@@ -152,6 +152,15 @@ async def deliver(bot, factory, zone):
         else:
             text = (f"📍 Ваша аудитория назначена!\n\nМероприятие: {title}\n{when}\n\n"
                     f"<b>Ваша аудитория: {escape(room)}</b>")
+            if event.title.strip().casefold() == "эскиз":
+                text += (
+                    "\n\nДля участия в расследовании просим вас придерживаться "
+                    "<b>делового стиля одежды</b>. Вам предстоит работать в составе "
+                    "следственной группы, поэтому рекомендуем выбрать соответствующий образ."
+                    "\n\nКак и подобает ответственным следователям, "
+                    f"<b>подойдите к аудитории {escape(room)} немного заранее</b>, "
+                    f"чтобы к {date:%H:%M} вся группа была готова начать расследование."
+                )
         a.retry_at = timestamp + timedelta(minutes=5)
     wait = 0
     try:
