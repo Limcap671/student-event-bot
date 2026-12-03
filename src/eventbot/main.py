@@ -476,7 +476,7 @@ def router(settings, factory, sheets, sheet_lock):
                     session.flush()
                 plan = session.get(RoomPlan, event_id)
                 if plan is None:
-                    raise ValueError(f"Задайте четыре аудитории: /rooms {event_id} 301 302 303 304")
+                    raise ValueError(f"Задайте три или четыре аудитории: /rooms {event_id} 301 302 303")
                 if command == "/rooms":
                     text = "Аудитории: " + plan.choices.replace("|", ", ") + "\n" + rooms.stats(session, event_id)
                 elif command == "/rooms_publish":

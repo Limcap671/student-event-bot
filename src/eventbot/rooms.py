@@ -29,10 +29,10 @@ def event_for_edit(session, event_id):
 
 def configure(session, event_id, choices):
     event_for_edit(session, event_id)
-    if len(choices) != 4 or len(set(choices)) != 4 or any(
+    if len(choices) not in (3, 4) or len(set(choices)) != len(choices) or any(
         not c or len(c) > 32 or "|" in c or c == "-" or c.startswith("=") for c in choices
     ):
-        raise ValueError("Укажите четыре разных аудитории длиной до 32 символов через пробел.")
+        raise ValueError("Укажите три или четыре разных аудитории длиной до 32 символов через пробел.")
     plan = session.get(RoomPlan, event_id)
     value = "|".join(choices)
     if plan is None:

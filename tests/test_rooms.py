@@ -37,6 +37,20 @@ def assign(f, room="301", source="1"):
     sync(f, [["1", source, "Студент", room]])
 
 
+def test_three_rooms_can_be_published(env):
+    f, _, rid = env
+    with transaction(f) as s:
+        rooms.configure(s, 1, ["301", "302", "303"])
+        with pytest.raises(ValueError):
+            rooms.configure(s, 1, ["301", "302", "302"])
+    with pytest.raises(ValueError):
+        assign(f, "304")
+    assign(f, "303")
+    confirm(f, rid)
+    with transaction(f) as s:
+        assert rooms.visible(s, s.get(Registration, rid)) == "303"
+
+
 def confirm(f, rid, response="Приду"):
     with transaction(f) as s:
         s.get(Registration, rid).response = response
