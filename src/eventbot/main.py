@@ -523,6 +523,7 @@ def router(settings, factory, sheets, sheet_lock):
                         when = datetime.strptime(args[1], "%Y-%m-%dT%H:%M").replace(tzinfo=MOSCOW)
                         if not now() <= when < utc(event.starts_at) or quiet(when):
                             raise ValueError()
+                        when = utc(when)
                     if schedule is None:
                         session.add(FinalSchedule(event_id=event.id, send_at=when))
                     else:
