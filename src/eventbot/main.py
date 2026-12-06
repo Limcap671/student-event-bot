@@ -104,36 +104,6 @@ def router(settings, factory, sheets, sheet_lock):
     def admin(message):
         return message.from_user and message.from_user.id in settings.admins
 
-    @result.message(Command("feedback_preview", "feedback_confirm", "feedback_status"))
-    async def feedback_admin(message: Message):
-        if not admin(message):
-            return
-        command, *args = message.text.split()
-        command = command.split("@", 1)[0].removeprefix("/")
-        expected = 2 if command == "feedback_confirm" else 1
-        if len(args) != expected or args[0] != str(feedback.EVENT_ID):
-            await message.answer(
-                "Команды для «Эскиза» — /feedback_preview 3, /feedback_status 3. "
-                "Команда подтверждения появится после предпросмотра."
-            )
-            return
-        try:
-            if command == "feedback_preview":
-                count, unlinked, code = feedback.preview(factory, message.from_user.id)
-                await message.answer(feedback.MESSAGE, **feedback.MESSAGE_OPTIONS)
-                reply = (f"«Эскиз», 4 декабря 2026. Уникальных получателей: {count}. "
-                         f"Регистраций без Telegram ID: {unlinked}.\n"
-                         f"Для подтверждения массовой отправки в течение 15 минут:\n"
-                         f"/feedback_confirm 3 {code}")
-            elif command == "feedback_confirm":
-                count = feedback.confirm(factory, message.from_user.id, args[1])
-                reply = f"Рассылка подтверждена. В очереди: {count}. Статистика — /feedback_status 3."
-            else:
-                reply = feedback.report(factory)
-        except ValueError as exc:
-            reply = str(exc)
-        await message.answer(reply)
-
     @result.message(CommandStart())
     async def start(message: Message):
         titles = connect(factory, message.from_user.id, message.from_user.username)
@@ -536,6 +506,36 @@ def router(settings, factory, sheets, sheet_lock):
         except Exception as exc:
             logging.getLogger(__name__).error("Room administration failed (%s)", type(exc).__name__)
             await message.answer("Не удалось обработать распределение. Проверьте доступ к таблице и БД.")
+
+    @result.message(Command("feedback_preview", "feedback_confirm", "feedback_status"))
+    async def feedback_admin(message: Message):
+        if not admin(message):
+            return
+        command, *args = message.text.split()
+        command = command.split("@", 1)[0].removeprefix("/")
+        expected = 2 if command == "feedback_confirm" else 1
+        if len(args) != expected or args[0] != str(feedback.EVENT_ID):
+            await message.answer(
+                "Команды для «Эскиза» — /feedback_preview 3, /feedback_status 3. "
+                "Команда подтверждения появится после предпросмотра."
+            )
+            return
+        try:
+            if command == "feedback_preview":
+                count, unlinked, code = feedback.preview(factory, message.from_user.id)
+                await message.answer(feedback.MESSAGE, **feedback.MESSAGE_OPTIONS)
+                reply = (f"«Эскиз», 4 декабря 2026. Уникальных получателей: {count}. "
+                         f"Регистраций без Telegram ID: {unlinked}.\n"
+                         f"Для подтверждения массовой отправки в течение 15 минут:\n"
+                         f"/feedback_confirm 3 {code}")
+            elif command == "feedback_confirm":
+                count = feedback.confirm(factory, message.from_user.id, args[1])
+                reply = f"Рассылка подтверждена. В очереди: {count}. Статистика — /feedback_status 3."
+            else:
+                reply = feedback.report(factory)
+        except ValueError as exc:
+            reply = str(exc)
+        await message.answer(reply)
 
     return result
 
