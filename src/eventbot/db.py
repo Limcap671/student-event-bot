@@ -65,6 +65,12 @@ class Registration(Base):
     manual_notified: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class FinalSchedule(Base):
+    __tablename__ = "final_schedules"
+    event_id: Mapped[int] = mapped_column(ForeignKey("events.id"), primary_key=True)
+    send_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class FinalNotice(Base):
     __tablename__ = "final_notices"
     registration_id: Mapped[int] = mapped_column(ForeignKey("registrations.id"), primary_key=True)
