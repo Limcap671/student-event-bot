@@ -72,6 +72,26 @@ class FinalNotice(Base):
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class FeedbackCampaign(Base):
+    __tablename__ = "feedback_campaigns"
+    event_id: Mapped[int] = mapped_column(ForeignKey("events.id"), primary_key=True)
+    admin_id: Mapped[int] = mapped_column(BigInteger)
+    preview_code: Mapped[str | None] = mapped_column(String(32))
+    preview_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    audience_hash: Mapped[str] = mapped_column(String(64))
+    message_html: Mapped[str] = mapped_column(String(4096))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    flood_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FeedbackDelivery(Base):
+    __tablename__ = "feedback_deliveries"
+    event_id: Mapped[int] = mapped_column(ForeignKey("feedback_campaigns.event_id"), primary_key=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    state: Mapped[str] = mapped_column(String(16))
+    retry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class RoomPlan(Base):
     __tablename__ = "room_plans"
     event_id: Mapped[int] = mapped_column(ForeignKey("events.id"), primary_key=True)

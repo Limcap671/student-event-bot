@@ -8,6 +8,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import select
 
 from .db import Event, Registration, dirty, now, utc
+from .feedback import deliver_one as deliver_feedback, flood_delay
 from .registration import quiet, transaction
 
 ANSWERS = {"yes": "Приду", "late": "Опоздаю", "no": "Не смогу прийти", "unknown": "Пока не знаю"}
@@ -82,6 +83,10 @@ async def send_one(bot, factory, zone: str):
 async def delivery_loop(bot, factory, settings):
     while True:
         try:
+            delay = flood_delay(factory)
+            if delay > 0:
+                await asyncio.sleep(delay)
+                continue
             from .reserve_delivery import cycle
             await cycle(bot, factory, settings.admins)
             await send_one(bot, factory, settings.timezone)
@@ -89,6 +94,7 @@ async def delivery_loop(bot, factory, settings):
             await deliver(bot, factory, settings.timezone)
             from .final_notice import deliver_final
             await deliver_final(bot, factory, settings.timezone)
+            await deliver_feedback(bot, factory)
         except Exception as exc:
             log.error("Delivery cycle failed (%s)", type(exc).__name__)
         await asyncio.sleep(1)
