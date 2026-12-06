@@ -8,7 +8,7 @@ from aiogram.exceptions import TelegramForbiddenError
 from aiogram.methods import SendMessage
 
 from eventbot import rooms
-from eventbot.db import Event, Registration, RoomPlan, database
+from eventbot.db import Registration, RoomPlan, database
 from eventbot.main import router
 from eventbot.registration import transaction
 from eventbot.sheets import Sheets
@@ -265,13 +265,11 @@ def test_failed_sync_invalidates_publish_code(env):
 
 @pytest.mark.parametrize("answer", ["Приду", "Опоздаю"])
 @pytest.mark.parametrize("has_room", [True, False])
-def test_mandatory_eskiz_briefing(env, monkeypatch, answer, has_room):
+def test_scheduled_room_reminder(env, monkeypatch, answer, has_room):
     from eventbot import final_notice
     f, url, rid = env
-    monkeypatch.setattr(final_notice, "ESKIZ_EVENT_ID", 1)
     monkeypatch.setattr(final_notice, "now", lambda: T)
-    with transaction(f) as s:
-        s.get(Event, 1).title = "Эскиз"
+    monkeypatch.setattr("eventbot.main.now", lambda: T)
     client = bot()
     def tick(factory):
         asyncio.run(final_notice.deliver_final(client, factory, "Europe/Moscow"))
@@ -280,7 +278,19 @@ def test_mandatory_eskiz_briefing(env, monkeypatch, answer, has_room):
     confirm(f, rid, answer)
     if has_room:
         assign(f, "303")
-        send(f, bot())  # previous room delivery must not suppress the briefing
+        send(f, bot())
+    tick(f)
+    client.send_message.assert_not_called()
+    handlers = router(SimpleNamespace(admins={999}), f, None, None).message.handlers
+    command = next(handler.callback for handler in handlers if handler.callback.__name__ == "final_schedule")
+    message = SimpleNamespace(from_user=SimpleNamespace(id=999),
+                              text="/final 1 2026-11-10T12:00", answer=AsyncMock())
+    asyncio.run(command(message))
+    assert "10.11.2026 12:00 МСК" in message.answer.await_args.args[0]
+    if not has_room:
+        tick(f)
+        client.send_message.assert_not_called()
+        return
     client.send_message.side_effect = [TimeoutError(), None]
     tick(f)
     tick(database(url))
@@ -288,7 +298,7 @@ def test_mandatory_eskiz_briefing(env, monkeypatch, answer, has_room):
     monkeypatch.setattr(final_notice, "now", lambda: T + timedelta(minutes=5))
     tick(database(url))
     text = client.send_message.await_args.args[1]
-    assert "делового стиля одежды" in text
-    assert ("к аудитории 303" if has_room else "к своей аудитории") in text
+    assert "«Встреча»" in text
+    assert "Подойдите к аудитории <b>303</b>" in text
     tick(database(url))
     assert client.send_message.await_count == 2

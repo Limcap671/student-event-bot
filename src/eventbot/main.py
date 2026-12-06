@@ -17,11 +17,10 @@ from .db import Event, Registration, database, dirty, now, utc
 from .delivery import ANSWERS, worker
 from .importer import MAX_BYTES, connect, import_rows, parse_xlsx, username
 from .sheets import Sheets
-from .registration import transaction, status, act, expire, cancel, available, record
+from .registration import MOSCOW, quiet, transaction, status, act, expire, cancel, available, record
 from .reserve_delivery import buttons
 from . import rooms
-from . import feedback
-from .db import RoomPlan
+from .db import FinalSchedule, RoomPlan
 
 HELP = """Команды организатора:
 /event Название | 2026-12-20T18:00 | @организатор | 3 | 24 | 2 | 30
@@ -38,8 +37,7 @@ HELP = """Команды организатора:
 /rooms ID [А Б В Г] — аудитории и статистика
 /rooms_sync ID — проверить лист «Распределение»
 /rooms_publish ID КОД — опубликовать проверенный черновик
-/feedback_preview 3 — проверить текст и получателей обратной связи для «Эскиза»
-/feedback_status 3 — статистика доставки обратной связи
+/final ID [ГГГГ-ММ-ДДTЧЧ:ММ | off] — посмотреть, назначить или отключить напоминание об аудитории (МСК)
 /capacity ID ЛИМИТ — установить вместимость (0 — без лимита)
 /reminders ID ДНИ ЧАСЫ ПОВТОРЫ — изменить сроки и число напоминаний
 /reminders ID — посмотреть текущие настройки (например: /reminders 1 3 24 2)
@@ -507,34 +505,34 @@ def router(settings, factory, sheets, sheet_lock):
             logging.getLogger(__name__).error("Room administration failed (%s)", type(exc).__name__)
             await message.answer("Не удалось обработать распределение. Проверьте доступ к таблице и БД.")
 
-    @result.message(Command("feedback_preview", "feedback_confirm", "feedback_status"))
-    async def feedback_admin(message: Message):
+    @result.message(Command("final"))
+    async def final_schedule(message: Message):
         if not admin(message):
             return
-        command, *args = message.text.split()
-        command = command.split("@", 1)[0].removeprefix("/")
-        expected = 2 if command == "feedback_confirm" else 1
-        if len(args) != expected or args[0] != str(feedback.EVENT_ID):
-            await message.answer(
-                "Команды для «Эскиза» — /feedback_preview 3, /feedback_status 3. "
-                "Команда подтверждения появится после предпросмотра."
-            )
-            return
+        args = message.text.split()[1:]
         try:
-            if command == "feedback_preview":
-                count, unlinked, code = feedback.preview(factory, message.from_user.id)
-                await message.answer(feedback.MESSAGE, **feedback.MESSAGE_OPTIONS)
-                reply = (f"«Эскиз», 4 декабря 2026. Уникальных получателей: {count}. "
-                         f"Регистраций без Telegram ID: {unlinked}.\n"
-                         f"Для подтверждения массовой отправки в течение 15 минут:\n"
-                         f"/feedback_confirm 3 {code}")
-            elif command == "feedback_confirm":
-                count = feedback.confirm(factory, message.from_user.id, args[1])
-                reply = f"Рассылка подтверждена. В очереди: {count}. Статистика — /feedback_status 3."
-            else:
-                reply = feedback.report(factory)
-        except ValueError as exc:
-            reply = str(exc)
+            if len(args) not in (1, 2):
+                raise ValueError()
+            with transaction(factory) as session:
+                event = rooms.event_for_edit(session, int(args[0]))
+                schedule = session.get(FinalSchedule, event.id)
+                when = utc(schedule.send_at) if schedule and schedule.send_at else None
+                if len(args) == 2:
+                    when = None
+                    if args[1] != "off":
+                        when = datetime.strptime(args[1], "%Y-%m-%dT%H:%M").replace(tzinfo=MOSCOW)
+                        if not now() <= when < utc(event.starts_at) or quiet(when):
+                            raise ValueError()
+                        when = utc(when)
+                    if schedule is None:
+                        session.add(FinalSchedule(event_id=event.id, send_at=when))
+                    else:
+                        schedule.send_at = when
+                label = when.astimezone(MOSCOW).strftime("%d.%m.%Y %H:%M МСК") if when else "выключено"
+                reply = f"Напоминание об аудитории для «{event.title}» — {label}."
+        except (ValueError, OverflowError):
+            reply = ("Укажите ID будущего мероприятия и время до начала, с 09:00 до 22:00 МСК. "
+                     "Формат — /final ID ГГГГ-ММ-ДДTЧЧ:ММ. Для отключения — /final ID off.")
         await message.answer(reply)
 
     return result
